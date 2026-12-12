@@ -187,12 +187,16 @@ void main() {
 
     manager.remove('a');
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    for (final f in [
-      manager.debugCall('a', 'search', const []),
-      manager.debugCall('a', 'search', const []),
-    ]) {
-      await expectLater(f, throwsA(isA<JsRuntimeException>()));
-    }
+    await Future.wait([
+      expectLater(
+        manager.debugCall('a', 'search', const []),
+        throwsA(isA<JsRuntimeException>()),
+      ),
+      expectLater(
+        manager.debugCall('a', 'search', const []),
+        throwsA(isA<JsRuntimeException>()),
+      ),
+    ]);
   });
 
   test(

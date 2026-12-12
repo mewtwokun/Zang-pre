@@ -196,58 +196,59 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  testWidgets('SeekbarStylePicker displays Wavy and Normal cards and switches', (
-    tester,
-  ) async {
-    var current = PlaybackPrefs.seekbarStyleWavy;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StatefulBuilder(
-            builder: (context, setState) => SeekbarStylePicker(
-              title: 'Seekbar style',
-              currentStyle: current,
-              wavyLabel: 'Wavy',
-              normalLabel: 'Normal',
-              onChanged: (next) => setState(() => current = next),
+  testWidgets(
+    'SeekbarStylePicker displays Wavy and Normal cards and switches',
+    (tester) async {
+      var current = PlaybackPrefs.seekbarStyleWavy;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SeekbarStylePicker(
+                title: 'Seekbar style',
+                currentStyle: current,
+                wavyLabel: 'Wavy',
+                normalLabel: 'Normal',
+                onChanged: (next) => setState(() => current = next),
+              ),
             ),
           ),
         ),
-      ),
-    );
-
-    final handle = tester.ensureSemantics();
-
-    expect(find.text('Seekbar style'), findsOneWidget);
-    expect(find.text('Wavy'), findsOneWidget);
-    expect(find.text('Normal'), findsOneWidget);
-    expect(find.bySemanticsLabel('Wavy'), findsOneWidget);
-    expect(find.bySemanticsLabel('Normal'), findsOneWidget);
-    expect(find.byType(CustomPaint), findsAtLeastNWidgets(2));
-
-    bool isCardSelected(String keyValue) {
-      final semantics = tester.widget<Semantics>(
-        find
-            .ancestor(
-              of: find.byKey(ValueKey(keyValue)),
-              matching: find.byType(Semantics),
-            )
-            .first,
       );
-      return semantics.properties.selected == true;
-    }
 
-    expect(isCardSelected('seekbar-style-wavy'), isTrue);
-    expect(isCardSelected('seekbar-style-normal'), isFalse);
+      final handle = tester.ensureSemantics();
 
-    await tester.tap(find.byKey(const ValueKey('seekbar-style-normal')));
-    await tester.pumpAndSettle();
-    expect(current, PlaybackPrefs.seekbarStyleNormal);
+      expect(find.text('Seekbar style'), findsOneWidget);
+      expect(find.text('Wavy'), findsOneWidget);
+      expect(find.text('Normal'), findsOneWidget);
+      expect(find.bySemanticsLabel('Wavy'), findsOneWidget);
+      expect(find.bySemanticsLabel('Normal'), findsOneWidget);
+      expect(find.byType(CustomPaint), findsAtLeastNWidgets(2));
 
-    expect(isCardSelected('seekbar-style-wavy'), isFalse);
-    expect(isCardSelected('seekbar-style-normal'), isTrue);
-    handle.dispose();
-  });
+      bool isCardSelected(String keyValue) {
+        final semantics = tester.widget<Semantics>(
+          find
+              .ancestor(
+                of: find.byKey(ValueKey(keyValue)),
+                matching: find.byType(Semantics),
+              )
+              .first,
+        );
+        return semantics.properties.selected == true;
+      }
+
+      expect(isCardSelected('seekbar-style-wavy'), isTrue);
+      expect(isCardSelected('seekbar-style-normal'), isFalse);
+
+      await tester.tap(find.byKey(const ValueKey('seekbar-style-normal')));
+      await tester.pumpAndSettle();
+      expect(current, PlaybackPrefs.seekbarStyleNormal);
+
+      expect(isCardSelected('seekbar-style-wavy'), isFalse);
+      expect(isCardSelected('seekbar-style-normal'), isTrue);
+      handle.dispose();
+    },
+  );
 
   testWidgets('PlaybackSettingsScreen persists seekbar style selection', (
     tester,

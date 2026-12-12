@@ -590,6 +590,7 @@ void main() {
     readerPrefsDir = await Directory.systemTemp.createTemp('reader_prefs_test');
     Hive.init(readerPrefsDir.path);
     await ReaderPrefs.init();
+    await TitlePrefsStore.init();
     sl.registerSingleton<ReaderPrefs>(ReaderPrefs());
     // Chapter downloads: the per-chapter download icon reads both on build.
     // The downloader is lazy because it needs the SourceRepository each test

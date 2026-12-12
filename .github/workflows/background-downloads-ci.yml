@@ -119,8 +119,18 @@ jobs:
       - name: Check formatting of changed Dart files
         if: matrix.ref == 'branch'
         run: |
+          set -euo pipefail
           git diff --diff-filter=ACM --name-only -z bc12a907cc077a2bc9751ee5fe65f569bebca49a HEAD -- '*.dart' |
-            xargs -0 -r dart format --language-version=3.11 --output=none --set-exit-if-changed
+            xargs -0 -r dart format --language-version=3.11
+          git diff -- '*.dart' > "$RUNNER_TEMP/dart-format.patch"
+          git diff --exit-code -- '*.dart'
+      - name: Upload formatting patch if needed
+        if: "failure() && matrix.ref == 'branch'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: BackgroundDownloads-Dart-Format-Patch
+          path: ${{ runner.temp }}/dart-format.patch
+          if-no-files-found: ignore
       - if: "!cancelled() && matrix.ref == 'branch'"
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - name: Verify decoded HLS media, duration, and audio

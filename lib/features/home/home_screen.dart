@@ -157,14 +157,19 @@ class _HomeViewState extends State<_HomeView>
   final ValueNotifier<double> _pull = ValueNotifier<double>(0);
   double _pullFrom = 0;
   AnimationController? _pullBackController;
-  AnimationController get _pullBack =>
-      _pullBackController ??= AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 320),
-      )..addListener(() {
-        _pull.value =
-            _pullFrom * (1 - Curves.easeOutCubic.transform(_pullBack.value));
-      });
+  AnimationController get _pullBack {
+    final existing = _pullBackController;
+    if (existing != null) return existing;
+    final controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 320),
+    );
+    controller.addListener(() {
+      _pull.value =
+          _pullFrom * (1 - Curves.easeOutCubic.transform(controller.value));
+    });
+    return _pullBackController = controller;
+  }
   static const double _maxPull = 200;
 
   bool _onPullNotification(ScrollNotification n) {

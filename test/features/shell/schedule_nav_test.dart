@@ -33,6 +33,8 @@ import 'package:watch_app/core/playback/playback_prefs.dart';
 import 'package:watch_app/core/playback/search_history.dart';
 import 'package:watch_app/core/playback/search_prefs.dart';
 import 'package:watch_app/core/playback/search_source_prefs.dart';
+import 'package:watch_app/core/playback/resume_store.dart';
+import 'package:watch_app/core/playback/series_groups.dart';
 import 'package:watch_app/core/profiles/profile_shell_scope.dart';
 import 'package:watch_app/core/profiles/viewer_profile.dart';
 import 'package:watch_app/features/profiles/viewer_profiles_screen.dart';
@@ -361,6 +363,8 @@ void main() {
     // waits on it directly. MyListScreen's header similarly needs a TrackerHub
     // (IndexedStack builds every tab eagerly, TrackerHub included).
     await Hive.openBox(PlaybackPrefs.boxName);
+    await ResumeStore.init();
+    await SeriesGroupStore.init();
 
     final dio = Dio();
     final fakeRepo = _FakeSourceRepository();
@@ -393,6 +397,8 @@ void main() {
     sl.registerSingleton<SourceRepository>(fakeRepo);
     sl.registerSingleton<CatalogueRepository>(fakeRepo);
     sl.registerSingleton<MyListStore>(_FakeMyListStore());
+    sl.registerSingleton<ResumeStore>(ResumeStore());
+    sl.registerSingleton<SeriesGroupStore>(SeriesGroupStore());
     sl.registerSingleton<SearchHistory>(_FakeSearchHistory());
     sl.registerSingleton<SearchPrefs>(_FakeSearchPrefs());
     sl.registerSingleton<SearchSourcePrefs>(_FakeSearchSourcePrefs());

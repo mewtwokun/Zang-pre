@@ -448,6 +448,7 @@ class _TvFocusableState extends State<TvFocusable> {
                 widget.autofocus && (ModalRoute.isCurrentOf(context) ?? true),
             onKeyEvent: _onKey,
             onFocusChange: (f) {
+              if (!mounted) return;
               setState(() => _focused = f);
               if (f) {
                 final margin = widget.focusScrollEdgeMargin;
