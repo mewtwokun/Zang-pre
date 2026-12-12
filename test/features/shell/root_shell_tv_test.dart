@@ -121,6 +121,9 @@ class _FakeSearchHistory implements SearchHistory {
 /// Fake SearchPrefs — returns safe defaults, no Hive box.
 class _FakeSearchPrefs extends ChangeNotifier implements SearchPrefs {
   @override
+  String get tvSearchStyle => 'new';
+
+  @override
   noSuchMethod(Invocation i) => super.noSuchMethod(i);
   // Added with the on-demand resolver: SourceMatcher now asks whether a JS
   // provider is loaded before searching it. These fakes are already "loaded".

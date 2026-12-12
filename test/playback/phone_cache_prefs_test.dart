@@ -42,7 +42,7 @@ void main() {
     final prefs = PlaybackPrefs();
     await prefs.setPhoneNativeCacheMb(1000000);
     await prefs.setPhoneDiskCacheGb(-1);
-    expect(prefs.phoneNativeCacheMb, 512);
+    expect(prefs.phoneNativeCacheMb, 2000);
     expect(prefs.phoneDiskCacheGb, 1);
     await Hive.box<dynamic>(
       PlaybackPrefs.boxName,

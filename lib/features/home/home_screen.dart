@@ -156,8 +156,9 @@ class _HomeViewState extends State<_HomeView>
   /// banner grows with it and eases back when the finger lifts.
   final ValueNotifier<double> _pull = ValueNotifier<double>(0);
   double _pullFrom = 0;
-  late final AnimationController _pullBack =
-      AnimationController(
+  AnimationController? _pullBackController;
+  AnimationController get _pullBack =>
+      _pullBackController ??= AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 320),
       )..addListener(() {
@@ -331,7 +332,7 @@ class _HomeViewState extends State<_HomeView>
 
   @override
   void dispose() {
-    _pullBack.dispose();
+    _pullBackController?.dispose();
     _pull.dispose();
     _widgetLinkSub?.cancel();
     _sourceCatalogueModeSubscription?.cancel();

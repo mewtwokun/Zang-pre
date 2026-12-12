@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -225,15 +224,7 @@ void main() {
     AppText.fontFamily = 'Nunito';
     addTearDown(() => AppText.fontFamily = AppText.defaultFontFamily);
     final icons = FontLoader('MaterialIcons')
-      ..addFont(
-        Future.value(
-          ByteData.sublistView(
-            File(
-              '${Platform.environment['FLUTTER_ROOT'] ?? '../flutter'}/bin/cache/artifacts/material_fonts/materialicons-regular.otf',
-            ).readAsBytesSync(),
-          ),
-        ),
-      );
+      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await icons.load();
     await tester.pumpWidget(
       RepaintBoundary(key: const Key('preview'), child: panel([], inTab: true)),

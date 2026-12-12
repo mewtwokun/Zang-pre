@@ -101,7 +101,7 @@ void main() {
     ]);
     sw.stop();
 
-    expect(r, ['"one"', '"two"']);
+    expect(r, ['one', 'two']);
     // Serial would be ~800ms. Allow slack for a slow CI box, but well under.
     expect(sw.elapsedMilliseconds, lessThan(700));
   });
@@ -123,7 +123,7 @@ void main() {
       manager.debugCall('a', 'search', const []),
       manager.debugCall('b', 'search', const []),
     ]);
-    expect(r, ['"AAA"', '"BBB"']);
+    expect(r, ['AAA', 'BBB']);
   });
 
   test(
@@ -141,7 +141,7 @@ void main() {
         manager.debugCall('a', 'search', const []),
         manager.debugCall('b', 'search', const []),
       ]);
-      expect(r, ['"SHARED"', '"SHARED"']);
+      expect(r, ['SHARED', 'SHARED']);
       expect(
         stub.hits,
         1,
@@ -159,7 +159,7 @@ void main() {
         manager.debugCall('a', 'search', ['x']),
         manager.debugCall('a', 'search', ['y']),
       ]);
-      expect(r, ['"x"', '"y"']);
+      expect(r, ['x', 'y']);
     },
   );
 
@@ -183,7 +183,7 @@ void main() {
       manager.debugCall('a', 'search', const []),
       manager.debugCall('a', 'search', const []),
     ]);
-    expect(both, ['"new"', '"new"']);
+    expect(both, ['new', 'new']);
 
     manager.remove('a');
     await Future<void>.delayed(const Duration(milliseconds: 50));

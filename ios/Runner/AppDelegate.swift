@@ -174,6 +174,7 @@ import zangetsu_ios_hls
 final class DownloadActivityCoordinator {
   static let shared = DownloadActivityCoordinator()
   private var nativeIds = Set<String>()
+  private var startedIds = Set<String>()
   private var pending: [(String, DownloadActivityAttributes.ContentState)] = []
   private var draining = false
   private var last: [String: (DownloadActivityAttributes.ContentState, Date)] = [:]
@@ -193,7 +194,13 @@ final class DownloadActivityCoordinator {
       status: status, progress: (data["progress"] as? NSNumber)?.doubleValue
     )
     if !native && nativeIds.contains(id) && !state.isTerminal { return }
+    // A delayed Dart finalization/progress event must not reopen a native
+    // completion. A new queued/resolving state represents an explicit retry.
+    if let old, old.status == "done", !["queued", "resolving", "done"].contains(status) { return }
     if state.isTerminal { nativeIds.remove(id) }
+    if ["queued", "resolving"].contains(status), old?.isTerminal == true {
+      startedIds.remove(id)
+    }
     // Don't flood ActivityKit with repeated progress callbacks. State changes
     // and terminal events bypass the throttle; refresh staleDate on real events.
     let now = Date()
@@ -218,17 +225,21 @@ final class DownloadActivityCoordinator {
     let existing = Activity<DownloadActivityAttributes>.activities.first { $0.attributes.id == id }
     let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(90))
     if state.isTerminal {
+      if state.status != "done" { startedIds.remove(id) }
       if let existing {
         await existing.end(content, dismissalPolicy: state.status == "canceled" ? .immediate : .after(Date().addingTimeInterval(30)))
       }
       return
     }
     if let existing {
+      startedIds.insert(id)
       await existing.update(content)
-    } else if state.status == "downloading",
+    } else if state.status == "downloading", !startedIds.contains(id),
               UIApplication.shared.applicationState == .active,
               ActivityAuthorizationInfo().areActivitiesEnabled {
-      _ = try? Activity.request(attributes: DownloadActivityAttributes(id: id), content: content, pushType: nil)
+      if (try? Activity.request(attributes: DownloadActivityAttributes(id: id), content: content, pushType: nil)) != nil {
+        startedIds.insert(id)
+      }
     }
   }
 }

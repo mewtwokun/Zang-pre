@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:hive/hive.dart';
 import 'package:watch_app/core/app_mode.dart';
 import 'package:watch_app/core/playback/playback_prefs.dart';
 import 'package:watch_app/features/settings/seekbar_style_picker.dart';
@@ -175,8 +178,12 @@ class _FakePlaybackPrefs extends PlaybackPrefs {
 
 void main() {
   late _FakePlaybackPrefs prefs;
+  late Directory directory;
 
   setUp(() async {
+    directory = await Directory.systemTemp.createTemp('seekbar_picker');
+    Hive.init(directory.path);
+    await PlaybackPrefs.init();
     prefs = _FakePlaybackPrefs();
     GetIt.instance
       ..registerSingleton<AppMode>(AppMode(isTv: false))
@@ -185,6 +192,8 @@ void main() {
 
   tearDown(() async {
     await GetIt.instance.reset();
+    await Hive.close();
+    await directory.delete(recursive: true);
   });
 
   testWidgets('SeekbarStylePicker displays Wavy and Normal cards and switches', (
