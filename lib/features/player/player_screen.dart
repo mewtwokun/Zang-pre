@@ -102,6 +102,7 @@ import 'shader_presets.dart';
 import 'drm_player_screen.dart';
 import '../../l10n/l10n.dart';
 import 'package:watch_app/core/ui/sized_cached_image.dart';
+import 'package:watch_app/core/cache/playback_memory.dart';
 
 part 'player_cast_panel.dart';
 part 'player_overlays.dart';
@@ -788,6 +789,10 @@ class _PlayerScreenState extends State<PlayerScreen>
         (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
         AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
+    // iPhone only: free picture memory while the video plays.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) PlaybackMemory.trimForPlayback(context);
+    });
     // Refresh the "enhancement shaders downloaded?" flag so the in-player picker
     // gates correctly (they're fetched on demand from Settings). Fire-and-forget.
     unawaited(ShaderPresets.refreshDownloaded());
