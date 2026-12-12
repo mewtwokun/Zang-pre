@@ -305,6 +305,12 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    if (System.getenv("ZANGETSU_DOWNLOADS_EMULATOR") == "1") {
+        // AGP resolves the test APK consistently with the tested debug APK.
+        // Its transitive runner is older without these emulator-only versions.
+        debugImplementation("androidx.test:runner:1.6.2")
+        debugImplementation("androidx.test.ext:junit:1.2.1")
+    }
     val discordSdk = rootProject.file("discord-sdk/discord_partner_sdk.aar")
     if (noDiscord) {
         logger.warn("ZANGETSU_NO_DISCORD: skipping proprietary Discord SDK.")
