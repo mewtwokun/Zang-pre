@@ -1,10 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Small app-private journal that lets the HLS service restore jobs after its
-/// isolate or the app process is restarted.
-class HlsDownloadJournal {
-  const HlsDownloadJournal(this.directory);
+/// App-private queue entries that survive a worker or process restart.
+class DownloadJournal {
+  const DownloadJournal(this.directory);
 
   final Directory directory;
 
@@ -22,7 +21,7 @@ class HlsDownloadJournal {
   Future<void> save(Map<String, dynamic> job) async {
     final id = job['id'];
     if (id is! String || id.isEmpty) {
-      throw const FormatException('HLS download job needs an id');
+      throw const FormatException('Download job needs an id');
     }
 
     await directory.create(recursive: true);
@@ -38,6 +37,18 @@ class HlsDownloadJournal {
       flush: true,
     );
     await temporary.rename(file.path);
+  }
+
+  Future<Map<String, dynamic>?> job(String id) async {
+    final file = File('${directory.path}/${_fileName(id)}.json');
+    try {
+      final envelope = jsonDecode(await file.readAsString()) as Map;
+      return Map<String, dynamic>.from(envelope['job'] as Map);
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<List<Map<String, dynamic>>> pending() async {
@@ -82,3 +93,5 @@ class HlsDownloadJournal {
 
   static String _fileName(String id) => base64Url.encode(utf8.encode(id));
 }
+
+typedef HlsDownloadJournal = DownloadJournal;

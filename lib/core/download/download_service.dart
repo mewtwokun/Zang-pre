@@ -58,8 +58,8 @@ class DownloadService {
       );
     } else {
       _service.invoke(method, data);
-      if (Platform.isIOS && method == 'cancel') {
-        unawaited(_cancelIosTransfer(data?['id'] as String?));
+      if (Platform.isIOS && (method == 'cancel' || method == 'pause')) {
+        unawaited(_controlIosTransfer(method, data?['id'] as String?));
       }
     }
   }
@@ -111,6 +111,11 @@ class DownloadService {
   static Future<Directory> resultsDir() async {
     final docs = await getApplicationDocumentsDirectory();
     return Directory('${docs.path}/$sharedDir/$resultsDirName');
+  }
+
+  static Future<DownloadJournal> directJournal() async {
+    final docs = await getApplicationDocumentsDirectory();
+    return DownloadJournal(Directory('${docs.path}/$sharedDir/.direct-jobs'));
   }
 
   /// Private job journal shared by the UI isolate and the background service.
@@ -189,6 +194,8 @@ Future<void> _runDownloadWorker({
   final hls = HlsDownloader(dio);
   final queue = <Map<String, dynamic>>[];
   final canceled = <String>{};
+  final paused = <String>{};
+  late Future<void> Function() syncPending;
   final queuedIds = <String>{};
   final runningIds = <String>{};
   final journalFuture = DownloadService.jobJournal();
@@ -196,6 +203,21 @@ Future<void> _runDownloadWorker({
   var parallelLimit = 3;
   // Live worker count — [pump] tops it back up to [parallelLimit] as jobs arrive.
   var running = 0;
+  var networkChange = Completer<void>();
+  on('network').listen((data) {
+    if (data?['online'] == true && !networkChange.isCompleted) {
+      networkChange.complete();
+    }
+  });
+
+  Future<bool> online() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await DownloadService._worker.invokeMethod<bool>('online') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
 
   // Download ONE HLS job end-to-end. Fully self-contained (its own output
   // sink + local state in [HlsDownloader]), so multiple runJob() calls are
@@ -205,8 +227,11 @@ Future<void> _runDownloadWorker({
     queuedIds.remove(id);
     runningIds.add(id);
     HlsDownloadJournal? journal;
+    bool shouldStop() => canceled.contains(id) || paused.contains(id);
     try {
       journal = await journalFuture;
+      final current = await journal.job(id);
+      if (current == null || current['paused'] == true) return;
       if (canceled.remove(id)) {
         await journal.remove(id);
         return;
@@ -225,54 +250,78 @@ Future<void> _runDownloadWorker({
       await notify('Downloading $showTitle', '$label · 0%');
       emit('progress', {'id': id, 'progress': 0.0});
 
-      var nativeIosCompleted = false;
+      final useNativeIos =
+          Platform.isIOS &&
+          job['keepPrivate'] is bool &&
+          job['customUri'] == null;
+      var nativeIosCompleted = useNativeIos && await _attachIosTransfer(id);
       var lastPct = -1;
       final progressClock = Stopwatch()..start();
       var lastProgressMs = -500;
-      final failReason = await hls.download(
-        url: url,
-        headers: headers,
-        outputPath: outputPath,
-        preferredQuality: quality,
-        connections: connections,
-        checkpointDirectory: journal.checkpoints(id),
-        nativeTransfer:
-            Platform.isIOS &&
-                job['keepPrivate'] is bool &&
-                job['customUri'] == null
-            ? (urls, fragmented) async {
-                nativeIosCompleted = await _transferIos(
-                  id: id,
-                  urls: urls,
-                  headers: headers,
-                  output: outputPath,
-                  connections: connections ?? 4,
-                  fragmented: fragmented,
-                );
-                return nativeIosCompleted;
-              }
-            : null,
-        onProgress: (p) {
-          final now = progressClock.elapsedMilliseconds;
-          if (p < 1 && now - lastProgressMs < 500) return;
-          lastProgressMs = now;
-          emit('progress', {'id': id, 'progress': p});
-          final pct = (p * 100).floor();
-          if (pct != lastPct) {
-            lastPct = pct;
-            notify('Downloading $showTitle', '$label · $pct%');
-          }
-        },
-        canceled: () => canceled.contains(id),
-      );
+      String? failReason;
+      for (var attempt = 0; !nativeIosCompleted; attempt++) {
+        if (shouldStop()) break;
+        if (networkChange.isCompleted) networkChange = Completer<void>();
+        final nextNetwork = networkChange.future;
+        if (!await online()) {
+          emit('waitingForNetwork', {'id': id});
+          await nextNetwork;
+          attempt--;
+          continue;
+        }
+        failReason = await hls.download(
+          url: url,
+          headers: headers,
+          outputPath: outputPath,
+          preferredQuality: quality,
+          connections: connections,
+          checkpointDirectory: journal.checkpoints(id),
+          nativeTransfer: useNativeIos
+              ? (urls, fragmented) async {
+                  nativeIosCompleted = await _transferIos(
+                    id: id,
+                    urls: urls,
+                    headers: headers,
+                    output: outputPath,
+                    connections: connections ?? 4,
+                    fragmented: fragmented,
+                  );
+                  return nativeIosCompleted;
+                }
+              : null,
+          onProgress: (p) {
+            final now = progressClock.elapsedMilliseconds;
+            if (p < 1 && now - lastProgressMs < 500) return;
+            lastProgressMs = now;
+            emit('progress', {'id': id, 'progress': p});
+            final pct = (p * 100).floor();
+            if (pct != lastPct) {
+              lastPct = pct;
+              notify('Downloading $showTitle', '$label · $pct%');
+            }
+          },
+          canceled: shouldStop,
+        );
+        if (failReason == null || shouldStop()) break;
+        if (!await online()) {
+          attempt--;
+          continue;
+        }
+        if (attempt >= 2 ||
+            !(failReason.startsWith('segment ') ||
+                failReason == 'playlist unreachable' ||
+                failReason == 'init segment fetch failed'))
+          break;
+        emit('retrying', {'id': id});
+        await Future<void>.delayed(Duration(seconds: 2 << attempt));
+      }
 
       if (canceled.remove(id)) {
-        await _writeResult(id, status: 'canceled');
-        await journal.remove(id);
         await journal.clearCheckpoints(id);
         emit('failed', {'id': id, 'canceled': true});
         return;
       }
+      if (paused.contains(id) || await journal.job(id) == null) return;
       if (failReason != null) {
         await _writeResult(id, status: 'failed', error: failReason);
         await journal.remove(id);
@@ -292,7 +341,6 @@ Future<void> _runDownloadWorker({
           () => canceled.contains(id),
         );
         if (canceled.remove(id)) {
-          await journal.remove(id);
           await journal.clearCheckpoints(id);
           return;
         }
@@ -323,11 +371,9 @@ Future<void> _runDownloadWorker({
       });
     } catch (_) {
       if (canceled.remove(id)) {
-        await _writeResult(id, status: 'canceled');
-        await journal?.remove(id);
         await journal?.clearCheckpoints(id);
         emit('failed', {'id': id, 'canceled': true});
-      } else {
+      } else if (!paused.contains(id)) {
         await _writeResult(
           id,
           status: 'failed',
@@ -338,36 +384,36 @@ Future<void> _runDownloadWorker({
       }
     } finally {
       runningIds.remove(id);
+      if (paused.remove(id)) await syncPending();
     }
   }
 
-  // One worker: drains queued jobs until the queue is empty, then retires.
-  // removeAt(0) is synchronous, so the single-threaded isolate never hands the
-  // same job to two workers.
-  Future<void> workerLoop() async {
-    while (queue.isNotEmpty) {
-      await runJob(queue.removeAt(0));
-    }
+  late void Function() pump;
+  Future<void> runNext() async {
+    await runJob(queue.removeAt(0));
     running--;
-    if (running == 0 && queue.isEmpty) await stop();
+    pump();
+    if (running == 0 && queue.isEmpty && queuedIds.isEmpty) await stop();
   }
 
   // Spawn workers until [parallelLimit] are live (or the queue empties). Called
   // on EVERY new job, so episodes queued one-by-one still fill all the parallel
   // slots — not just the first worker.
-  void pump() {
+  pump = () {
     final limit = parallelLimit.clamp(1, DownloadPrefs.parallelMax);
     while (running < limit && queue.isNotEmpty) {
       running++;
-      workerLoop();
+      unawaited(runNext());
     }
-  }
+  };
 
   Future<void> queueJob(Map<String, dynamic> job) async {
     final id = job['id'];
     if (id is! String ||
         id.isEmpty ||
         canceled.contains(id) ||
+        paused.contains(id) ||
+        job['paused'] == true ||
         queuedIds.contains(id) ||
         runningIds.contains(id)) {
       return;
@@ -417,6 +463,8 @@ Future<void> _runDownloadWorker({
     } catch (_) {}
   }
 
+  syncPending = restorePendingJobs;
+
   on('download').listen((data) async {
     if (data == null) return;
     final id = data['id'] as String?;
@@ -436,10 +484,19 @@ Future<void> _runDownloadWorker({
       pump();
     }
   });
+  on('pause').listen((data) {
+    final id = data?['id'] as String?;
+    if (id == null) return;
+    if (runningIds.contains(id)) paused.add(id);
+    queuedIds.remove(id);
+    queue.removeWhere((job) => job['id'] == id);
+    if (!networkChange.isCompleted) networkChange.complete();
+  });
   on('cancel').listen((data) async {
     final id = data?['id'] as String?;
     if (id != null) {
       canceled.add(id);
+      if (!networkChange.isCompleted) networkChange.complete();
       queuedIds.remove(id);
       queue.removeWhere((job) => job['id'] == id);
       try {
@@ -571,14 +628,27 @@ Future<String> _finalizeAndroid(
   }
 }
 
-Future<void> _cancelIosTransfer(String? id) async {
+Future<void> _controlIosTransfer(String method, String? id) async {
   if (id == null) return;
   try {
-    await DownloadService._iosHls.invokeMethod<void>('cancel', {'id': id});
+    await DownloadService._iosHls.invokeMethod<void>(method, {'id': id});
   } on PlatformException {
     // The worker also checks the durable journal before publication.
   } on MissingPluginException {
     // Native transfer is optional on other Apple builds.
+  }
+}
+
+Future<bool> _attachIosTransfer(String id) async {
+  try {
+    return await DownloadService._iosHls.invokeMethod<bool>('attach', {
+          'id': id,
+        }) ??
+        false;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
   }
 }
 

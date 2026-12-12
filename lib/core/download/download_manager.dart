@@ -113,6 +113,71 @@ class DownloadManager extends ChangeNotifier {
   // download fails or saves a web page, we advance to the next candidate.
   final Map<String, List<VideoSource>> _candidates = {};
   StreamSubscription<TaskUpdate>? _sub;
+  Future<void>? _directRecovery;
+  Future<void>? _hlsRecovery;
+  final _directFinalizing = <String>{};
+
+  Future<void> _restoreDirectDownloads() =>
+      _directRecovery ??= _recoverDirect();
+
+  Future<void> _recoverDirect() async {
+    try {
+      final downloader = _fileDownloader;
+      await downloader.trackTasks(markDownloadedComplete: false);
+      final nativeTasks = (await downloader.allTasks(allGroups: true))
+          .whereType<DownloadTask>();
+      for (final task in nativeTasks) {
+        final record = _records[task.taskId];
+        if (record == null || _isCanceled(task.taskId)) {
+          await downloader.cancelTaskWithId(task.taskId);
+          continue;
+        }
+        _tasks[task.taskId] = task;
+        _mp4Queue.enqueued.add(task);
+      }
+      await downloader.resumeFromBackground();
+      final journal = await DownloadService.directJournal();
+      for (final job in await journal.pending()) {
+        final id = job['id'] as String;
+        final record = _records[id];
+        if (record == null ||
+            record.status == DownloadStatus.canceled ||
+            record.status == DownloadStatus.done ||
+            record.status == DownloadStatus.failed) {
+          await journal.remove(id);
+          continue;
+        }
+        if (_tasks.containsKey(id) || _directFinalizing.contains(id)) continue;
+        final raw = job['task'];
+        if (raw is! Map) continue;
+        final task = Task.createFromJson(Map<String, dynamic>.from(raw));
+        if (task is! DownloadTask || task.taskId != id) continue;
+        _tasks[id] = task;
+        final tracked = await downloader.database.recordForId(id);
+        if (tracked?.task.creationTime == task.creationTime &&
+            tracked?.status == TaskStatus.complete) {
+          unawaited(
+            _onUpdate(TaskStatusUpdate(tracked!.task, TaskStatus.complete)),
+          );
+        } else if (record.status != DownloadStatus.paused) {
+          _mp4Queue.add(task);
+        }
+      }
+    } catch (error) {
+      AppLogger.instance.log(
+        '[download.recovery] direct recovery failed (${error.runtimeType})',
+        level: 'W',
+      );
+    }
+  }
+
+  Future<void> _forgetDirectJob(String id) async {
+    try {
+      await (await DownloadService.directJournal()).remove(id);
+    } catch (_) {
+      // App-private storage may be temporarily unavailable.
+    }
+  }
 
   /// Wire notifications + the update streams. Call once at app start.
   void setup() {
@@ -147,6 +212,8 @@ class DownloadManager extends ChangeNotifier {
         '${rec.episodeTitle} [${rec.quality}]',
         level: 'E',
       );
+      await _forgetDirectJob(rec.id);
+      _mp4Queue.taskFinished(task);
       if (await _tryNext(rec)) return;
       _put(
         rec.copyWith(
@@ -159,7 +226,8 @@ class DownloadManager extends ChangeNotifier {
     _listenBackgroundService();
     _listenTorrentDownloads();
     unawaited(_publishPreviouslyDownloadedSubtitles());
-    unawaited(_recoverBackgroundHlsJobs());
+    unawaited(reconcileBackgroundResults());
+    unawaited(_restoreDirectDownloads());
   }
 
   /// Existing completed downloads predate public subtitle copies. Publish them
@@ -208,17 +276,27 @@ class DownloadManager extends ChangeNotifier {
         final id = d?['id'] as String?;
         if (id == null) return;
         final rec = _records[id];
-        if (rec == null || rec.status == DownloadStatus.canceled) return;
+        if (rec == null ||
+            rec.status == DownloadStatus.canceled ||
+            rec.status == DownloadStatus.paused ||
+            rec.status == DownloadStatus.done)
+          return;
         final p = (d?['progress'] as num?)?.toDouble() ?? rec.progress;
         _put(rec.copyWith(status: DownloadStatus.downloading, progress: p));
         notifyListeners();
       });
-      svc.on('finalizing').listen((d) {
-        final rec = _records[d?['id']];
-        if (rec == null || _isCanceled(rec.id)) return;
-        _put(rec.copyWith(status: DownloadStatus.finalizing));
-        notifyListeners();
-      });
+      for (final status in [
+        DownloadStatus.finalizing,
+        DownloadStatus.waitingForNetwork,
+        DownloadStatus.retrying,
+      ]) {
+        svc.on(status.name).listen((d) {
+          final rec = _records[d?['id']];
+          if (rec == null || _isCanceled(rec.id)) return;
+          _put(rec.copyWith(status: status));
+          notifyListeners();
+        });
+      }
       svc.on('done').listen((d) async {
         final id = d?['id'] as String?;
         if (id == null) return;
@@ -302,7 +380,10 @@ class DownloadManager extends ChangeNotifier {
   /// away (app backgrounded or killed), finalizing + marking done. Safe to
   /// call on every resume: handled markers are deleted, and records already
   /// done/canceled are skipped. Non-blocking; call with unawaited.
-  Future<void> reconcileBackgroundResults() => _recoverBackgroundHlsJobs();
+  Future<void> reconcileBackgroundResults() =>
+      _hlsRecovery ??= _recoverBackgroundHlsJobs().whenComplete(() {
+        _hlsRecovery = null;
+      });
 
   /// Read completion markers written by the service while the app was killed,
   /// apply them to records, then delete them.
@@ -375,7 +456,7 @@ class DownloadManager extends ChangeNotifier {
           if (id != null) await journal.remove(id);
           continue;
         }
-        hasPendingJobs = true;
+        if (job['paused'] != true) hasPendingJobs = true;
       }
       if (!hasPendingJobs) return;
 
@@ -785,6 +866,14 @@ class DownloadManager extends ChangeNotifier {
             allowPause: true,
             displayName: displayName,
           );
+    await _restoreDirectDownloads();
+    if (_isCanceled(rec.id)) return;
+    final journal = await DownloadService.directJournal();
+    await journal.save({'id': rec.id, 'task': task.toJson()});
+    if (_isCanceled(rec.id)) {
+      await journal.remove(rec.id);
+      return;
+    }
     _tasks[rec.id] = task;
     // Mark it waiting ("Queued"); the queue enqueues it when a parallel slot is
     // free (→ enqueued/running in _onUpdate). Start failures come back via
@@ -1361,16 +1450,41 @@ class DownloadManager extends ChangeNotifier {
   // ── Controls ───────────────────────────────────────────────────────────────
 
   Future<void> pause(DownloadRecord rec) async {
+    final current = _records[rec.id];
+    if (current == null ||
+        !current.isActive ||
+        current.status == DownloadStatus.finalizing)
+      return;
     if (rec.isTorrent) {
       try {
         await _torrentSvc.pause(rec.id);
       } catch (_) {}
-      _put(rec.copyWith(status: DownloadStatus.paused));
+      _put(current.copyWith(status: DownloadStatus.paused));
       notifyListeners();
       return;
     }
-    final t = _tasks[rec.id];
-    if (t != null) await _fileDownloader.pause(t);
+    final task = _tasks[rec.id];
+    if (task != null) {
+      if (_mp4Queue.waiting.unorderedElements.contains(task)) {
+        await _mp4Queue.pauseAll(tasks: [task]);
+        _put(current.copyWith(status: DownloadStatus.paused));
+        notifyListeners();
+      } else {
+        await _fileDownloader.pause(task);
+      }
+      return;
+    }
+    final journal = await DownloadService.jobJournal();
+    final job = await journal.job(rec.id);
+    if (job == null || _isCanceled(rec.id)) return;
+    await journal.save({...job, 'paused': true});
+    if (_isCanceled(rec.id)) {
+      await journal.remove(rec.id);
+      return;
+    }
+    _put((_records[rec.id] ?? current).copyWith(status: DownloadStatus.paused));
+    DownloadService.instance.invoke('pause', {'id': rec.id});
+    notifyListeners();
   }
 
   Future<void> resume(DownloadRecord rec) async {
@@ -1382,11 +1496,34 @@ class DownloadManager extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final t = _tasks[rec.id];
-    if (t != null) {
-      await _fileDownloader.resume(t);
+    final task = _tasks[rec.id];
+    if (task != null) {
+      final waiting = _mp4Queue.waiting.unorderedElements.contains(task);
+      if (waiting || !await _fileDownloader.resume(task)) {
+        if (_isCanceled(rec.id)) return;
+        _put(rec.copyWith(status: DownloadStatus.queued));
+        notifyListeners();
+        if (waiting) {
+          await _mp4Queue.resumeAll(tasks: [task]);
+        } else {
+          _mp4Queue.add(task);
+        }
+      }
+      return;
+    }
+    final journal = await DownloadService.jobJournal();
+    final job = await journal.job(rec.id);
+    if (_isCanceled(rec.id)) return;
+    if (job != null) {
+      await journal.save({...job, 'paused': false});
+      if (_isCanceled(rec.id)) {
+        await journal.remove(rec.id);
+        return;
+      }
+      _put(rec.copyWith(status: DownloadStatus.queued));
+      notifyListeners();
+      await reconcileBackgroundResults();
     } else {
-      // Task object lost (e.g. after restart) — re-resolve and enqueue.
       await _resolveAndEnqueue(rec.copyWith(status: DownloadStatus.queued));
     }
   }
@@ -1420,6 +1557,7 @@ class DownloadManager extends ChangeNotifier {
       return;
     }
     _mp4Queue.removeTasksWithIds([rec.id]); // drop it if still waiting in line
+    await _forgetDirectJob(rec.id);
     try {
       await _fileDownloader.cancelTaskWithId(
         rec.id,
@@ -1458,6 +1596,8 @@ class DownloadManager extends ChangeNotifier {
       } catch (_) {}
       torrentProgress.remove(rec.id);
     }
+    _mp4Queue.removeTasksWithIds([rec.id]);
+    await _forgetDirectJob(rec.id);
     try {
       await _fileDownloader.cancelTaskWithId(rec.id);
     } catch (_) {}
@@ -1640,9 +1780,18 @@ class DownloadManager extends ChangeNotifier {
     if (rec == null) return;
     // Ignore late updates for a download the user canceled/deleted, so a
     // trailing progress/running event can't flip it back to "downloading".
-    if (rec.status == DownloadStatus.canceled) return;
+    if (rec.status == DownloadStatus.canceled ||
+        rec.status == DownloadStatus.done ||
+        _directFinalizing.contains(id))
+      return;
+    final currentTask = _tasks[id];
+    if (currentTask != null &&
+        currentTask.creationTime.millisecondsSinceEpoch !=
+            update.task.creationTime.millisecondsSinceEpoch)
+      return;
 
     if (update is TaskProgressUpdate) {
+      if (rec.status == DownloadStatus.paused) return;
       if (update.progress >= 0) {
         _put(
           rec.copyWith(
@@ -1667,26 +1816,36 @@ class DownloadManager extends ChangeNotifier {
         case TaskStatus.paused:
           _put(rec.copyWith(status: DownloadStatus.paused));
         case TaskStatus.complete:
-          await _finish(rec, update.task as DownloadTask, update.mimeType);
+          if (update.task case final DownloadTask task) {
+            _directFinalizing.add(id);
+            try {
+              await _finish(rec, task, update.mimeType);
+            } finally {
+              _directFinalizing.remove(id);
+              if (_tasks[id]?.creationTime.millisecondsSinceEpoch ==
+                  task.creationTime.millisecondsSinceEpoch) {
+                await _forgetDirectJob(id);
+              }
+            }
+          }
         case TaskStatus.canceled:
           _put(rec.copyWith(status: DownloadStatus.canceled));
         case TaskStatus.notFound:
         case TaskStatus.failed:
+          await _forgetDirectJob(id);
           AppLogger.instance.log(
-            '[download] MP4 ${update.status.name} — ${rec.showTitle} · '
-            '${rec.episodeTitle} [${rec.quality}]: '
-            '${update.exception?.description ?? 'no detail'}',
+            '[download.lifecycle] $id direct transfer ${update.status.name}',
             level: 'E',
           );
           if (await _tryNext(rec)) return; // fall through to the next mirror
           _put(
             rec.copyWith(
               status: DownloadStatus.failed,
-              error: () => update.exception?.description ?? 'Download failed',
+              error: () => 'Download failed',
             ),
           );
         case TaskStatus.waitingToRetry:
-          _put(rec.copyWith(status: DownloadStatus.downloading));
+          _put(rec.copyWith(status: DownloadStatus.retrying));
       }
       notifyListeners();
     }

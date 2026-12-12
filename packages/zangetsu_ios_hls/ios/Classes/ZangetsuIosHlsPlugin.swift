@@ -26,8 +26,16 @@ public final class ZangetsuIosHlsPlugin: NSObject, FlutterPlugin {
                 return
             }
             HlsTransfer.shared.submit(plan, result: result)
-        case "cancel":
-            if let id = arguments["id"] as? String { HlsTransfer.shared.cancel(id) }
+        case "attach":
+            guard let id = arguments["id"] as? String else {
+                result(false)
+                return
+            }
+            HlsTransfer.shared.attach(id, result: result)
+        case "cancel", "pause":
+            if let id = arguments["id"] as? String {
+                HlsTransfer.shared.cancel(id, discard: call.method == "cancel")
+            }
             result(nil)
         default:
             result(FlutterMethodNotImplemented)
@@ -62,6 +70,8 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     private var completions: [String: [FlutterResult]] = [:]
     private var sessionCompletion: (() -> Void)?
     private var activeTasks: [String: Set<Int>] = [:]
+    private var pendingIndices: [String: [Int]] = [:]
+    private var pausing: Set<String> = []
     private var restored = false
     private var restoring = false
 
@@ -87,7 +97,7 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
 
     func submit(_ plan: Plan, result: @escaping FlutterResult) {
         queue.async {
-            guard self.valid(plan) else {
+            guard self.valid(plan), !self.pausing.contains(plan.id) else {
                 self.reply([result], false)
                 return
             }
@@ -123,18 +133,34 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    func cancel(_ id: String) {
-        queue.async { self.cancelOnQueue(id) }
+    func attach(_ id: String, result: @escaping FlutterResult) {
+        queue.async {
+            guard let plan = self.load(id) else {
+                self.reply([result], false)
+                return
+            }
+            self.submit(plan, result: result)
+        }
     }
 
-    private func cancelOnQueue(_ id: String) {
-        guard safeComponent(id) else { return }
-        try? files.removeItem(at: folder(id))
-        activeTasks.removeValue(forKey: id)
+    func cancel(_ id: String, discard: Bool) {
+        queue.async { self.cancelOnQueue(id, discard: discard) }
+    }
+
+    private func cancelOnQueue(_ id: String, discard: Bool = true) {
+        guard safeComponent(id), !pausing.contains(id) else { return }
+        if discard { try? files.removeItem(at: folder(id)) }
+        pendingIndices.removeValue(forKey: id)
+        pausing.insert(id)
+        let callbacks = completions.removeValue(forKey: id) ?? []
         session.getAllTasks { tasks in
-            for task in tasks where self.taskKey(task)?.id == id { task.cancel() }
+            self.queue.async {
+                for task in tasks where self.taskKey(task)?.id == id { task.cancel() }
+                self.activeTasks.removeValue(forKey: id)
+                self.pausing.remove(id)
+                self.reply(callbacks, false)
+            }
         }
-        reply(completions.removeValue(forKey: id) ?? [], false)
     }
 
     private func restoreTasks() {
@@ -160,22 +186,24 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     }
 
     private func schedule(_ plan: Plan) {
-        guard files.fileExists(atPath: journal(plan.id).path) else {
+        guard restored, !pausing.contains(plan.id) else { return }
+        guard let job = journalJob(plan.id) else {
             cancelOnQueue(plan.id)
             return
         }
+        guard job["paused"] as? Bool != true else { return }
         if files.fileExists(atPath: marker(plan.id).path) {
             succeed(plan)
             return
         }
         let active = activeTasks[plan.id] ?? []
+        if pendingIndices[plan.id] == nil {
+            pendingIndices[plan.id] = plan.urls.indices.reversed().filter {
+                !active.contains($0) && !files.fileExists(atPath: segment(plan.id, $0).path)
+            }
+        }
         var slots = max(1, min(16, plan.connections)) - active.count
-        var missing = false
-        for index in plan.urls.indices {
-            if files.fileExists(atPath: segment(plan.id, index).path) { continue }
-            missing = true
-            if active.contains(index) { continue }
-            if slots <= 0 { break }
+        while slots > 0, let index = pendingIndices[plan.id]?.popLast() {
             var request = URLRequest(url: plan.urls[index])
             for (field, value) in plan.headers { request.setValue(value, forHTTPHeaderField: field) }
             let task = session.downloadTask(with: request)
@@ -184,7 +212,7 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
             slots -= 1
             task.resume()
         }
-        if !missing {
+        if activeTasks[plan.id]?.isEmpty != false && pendingIndices[plan.id]?.isEmpty == true {
             do {
                 try publish(plan)
                 succeed(plan)
@@ -199,8 +227,8 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         didFinishDownloadingTo location: URL
     ) {
         guard let key = taskKey(downloadTask), let plan = load(key.id),
-              plan.urls.indices.contains(key.index),
-              files.fileExists(atPath: journal(key.id).path) else { return }
+              !pausing.contains(key.id), plan.urls.indices.contains(key.index),
+              let job = journalJob(key.id), job["paused"] as? Bool != true else { return }
         guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200,
               let offset = mediaOffset(location, fragmented: plan.fragmented)
         else {
@@ -223,7 +251,9 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let key = taskKey(task), let plan = load(key.id) else { return }
+        guard let key = taskKey(task), let plan = load(key.id),
+              !pausing.contains(key.id), activeTasks[key.id]?.contains(key.index) == true
+        else { return }
         activeTasks[key.id]?.remove(key.index)
         if error != nil || !files.fileExists(atPath: segment(key.id, key.index).path) {
             cancelOnQueue(key.id)
@@ -244,7 +274,8 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         defer { try? files.removeItem(at: partial) }
         try? files.removeItem(at: partial)
         try concatenate(plan.urls.indices.map { (segment(plan.id, $0), 0) }, into: partial)
-        guard files.fileExists(atPath: journal(plan.id).path) else { throw CocoaError(.userCancelled) }
+        guard let job = journalJob(plan.id), job["paused"] as? Bool != true
+        else { throw CocoaError(.userCancelled) }
         try files.replaceItemAtIfPresent(output, with: partial)
         let marker = marker(plan.id)
         try files.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -257,6 +288,7 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     private func succeed(_ plan: Plan) {
         try? files.removeItem(at: folder(plan.id))
         activeTasks.removeValue(forKey: plan.id)
+        pendingIndices.removeValue(forKey: plan.id)
         reply(completions.removeValue(forKey: plan.id) ?? [], true)
     }
 
@@ -335,6 +367,13 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
         return documents.appendingPathComponent("Zangetsu/.jobs/\(name).json")
     }
+    private func journalJob(_ id: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: journal(id)),
+              let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        return envelope["job"] as? [String: Any]
+    }
+
     private func marker(_ id: String) -> URL {
         documents.appendingPathComponent("Zangetsu/.results/\(id).json")
     }

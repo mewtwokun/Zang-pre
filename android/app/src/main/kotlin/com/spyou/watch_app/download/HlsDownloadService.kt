@@ -7,6 +7,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
@@ -27,6 +30,28 @@ import java.util.concurrent.Executors
 class HlsDownloadService : Service() {
     private var engine: FlutterEngine? = null
     private var worker: MethodChannel? = null
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var observingNetwork = false
+    private val connectivityCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = networkChanged()
+        override fun onLost(network: Network) = networkChanged()
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            networkChanged()
+        }
+    }
+
+    private fun networkChanged() {
+        ContextCompat.getMainExecutor(applicationContext).execute {
+            worker?.invokeMethod("command", mapOf("method" to "network", "data" to mapOf("online" to isOnline())))
+        }
+    }
+
+    private fun isOnline(): Boolean {
+        val network = connectivity.activeNetwork ?: return false
+        return connectivity.getNetworkCapabilities(network)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
     private val files = Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -109,6 +134,13 @@ class HlsDownloadService : Service() {
                                 }
                             }
                         }
+                        "online" -> {
+                            if (!observingNetwork && Build.VERSION.SDK_INT >= 24) {
+                                connectivity.registerDefaultNetworkCallback(connectivityCallback)
+                                observingNetwork = true
+                            }
+                            result.success(isOnline())
+                        }
                         "stop" -> {
                             result.success(null)
                             stopSelf()
@@ -138,6 +170,10 @@ class HlsDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        if (observingNetwork) {
+            connectivity.unregisterNetworkCallback(connectivityCallback)
+            observingNetwork = false
+        }
         if (active === this) active = null
         worker?.setMethodCallHandler(null)
         worker = null

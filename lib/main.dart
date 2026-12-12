@@ -1,5 +1,6 @@
 import 'core/notify/notify_sync.dart';
 import 'core/notify/episode_alert_log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show File, Platform;
@@ -26,6 +27,7 @@ import 'core/ui/performance_prefs.dart';
 import 'core/ui/splash_style.dart';
 import 'core/hive/safe_box.dart';
 import 'core/discord/discord_rpc.dart';
+import 'core/download/download_manager.dart';
 import 'core/environment.dart';
 import 'core/supabase/auth_route.dart';
 import 'features/auth/auth_connection_screen.dart';
@@ -177,9 +179,9 @@ Future<bool> _verifyLaunchAuthConnection() async {
 int _imageCacheBudgetMb() {
   if (!Platform.isAndroid) return 80;
   try {
-    final line = File(
-      '/proc/meminfo',
-    ).readAsLinesSync().firstWhere((l) => l.startsWith('MemTotal:'));
+    final line = File('/proc/meminfo')
+        .readAsLinesSync()
+        .firstWhere((l) => l.startsWith('MemTotal:'));
     final kb = int.parse(RegExp(r'\d+').firstMatch(line)!.group(0)!);
     return (kb / 1024 * 0.02).round().clamp(80, 200);
   } catch (_) {
@@ -341,9 +343,8 @@ Future<void> main() async {
       // cache.
       try {
         await initHiveForApp();
-        await openBoxSafely(
-          SplashStyle.boxName,
-        ).timeout(const Duration(seconds: 2));
+        await openBoxSafely(SplashStyle.boxName)
+            .timeout(const Duration(seconds: 2));
       } catch (e, st) {
         AppLogger.instance.logError(e, st);
       }
@@ -714,6 +715,9 @@ class _WatchAppState extends State<WatchApp> with WidgetsBindingObserver {
         _syncOnResume();
         unawaited(_checkSubscriptions());
         unawaited(NetworkStatus.refresh());
+        if (!isAppleTv && sl.isRegistered<DownloadManager>()) {
+          unawaited(sl<DownloadManager>().reconcileBackgroundResults());
+        }
       });
       // The wallpaper may have changed while we were away. No-op unless
       // Material You is on, and only rebuilds if the colours actually moved.
