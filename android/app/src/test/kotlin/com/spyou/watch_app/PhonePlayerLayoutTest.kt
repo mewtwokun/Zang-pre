@@ -396,6 +396,7 @@ class PhonePlayerLayoutTest {
         val intent = Intent(context, PhonePlayerActivity::class.java)
             .putExtra(PhonePlayerIntent.EXTRA_URL, "file:///dev/null")
             .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_ENABLED, true)
+            .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_LANDSCAPE, true)
         val controller = Robolectric.buildActivity(PhonePlayerActivity::class.java, intent)
             .create().start().resume()
         val activity = controller.get()
@@ -415,6 +416,10 @@ class PhonePlayerLayoutTest {
             offList.adapter.getItem(it).toString() == activity.getString(R.string.phone_player_menu_ambient_on)
         }
         offList.performItemClick(offList.getChildAt(ambientPos), ambientPos, offList.getItemIdAtPosition(ambientPos))
+        val offChoice = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        val offChoices = offChoice.listView
+        assertEquals("Off", offChoices.adapter.getItem(0).toString())
+        offChoices.performItemClick(offChoices.getChildAt(0), 0, offChoices.getItemIdAtPosition(0))
 
         assertFalse(activity.isLandscapeAmbientActive())
         assertFalse(root.background is LandscapeAmbientDrawable)
@@ -428,6 +433,10 @@ class PhonePlayerLayoutTest {
             onList.adapter.getItem(it).toString() == activity.getString(R.string.phone_player_menu_ambient_off)
         }
         onList.performItemClick(onList.getChildAt(ambientOffPos), ambientOffPos, onList.getItemIdAtPosition(ambientOffPos))
+        val onChoice = ShadowDialog.getLatestDialog() as android.app.AlertDialog
+        val onChoices = onChoice.listView
+        assertEquals("Landscape", onChoices.adapter.getItem(2).toString())
+        onChoices.performItemClick(onChoices.getChildAt(2), 2, onChoices.getItemIdAtPosition(2))
 
         assertTrue(activity.isLandscapeAmbientActive())
         assertTrue(root.background is LandscapeAmbientDrawable)
@@ -443,6 +452,7 @@ class PhonePlayerLayoutTest {
         val intent = Intent(context, PhonePlayerActivity::class.java)
             .putExtra(PhonePlayerIntent.EXTRA_URL, "file:///dev/null")
             .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_ENABLED, true)
+            .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_LANDSCAPE, true)
         val controller = Robolectric.buildActivity(PhonePlayerActivity::class.java, intent)
             .create().start().resume()
         val activity = controller.get()
@@ -485,6 +495,7 @@ class PhonePlayerLayoutTest {
             .putExtra(PhonePlayerIntent.EXTRA_URL, "file:///dev/null")
             .putExtra(PhonePlayerIntent.EXTRA_ORIENTATION, "system")
             .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_ENABLED, true)
+            .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_LANDSCAPE, true)
         val controller = Robolectric.buildActivity(PhonePlayerActivity::class.java, intent)
             .create().start().resume()
         val activity = controller.get()
@@ -578,6 +589,7 @@ class PhonePlayerLayoutTest {
         val intent = Intent(context, PhonePlayerActivity::class.java)
             .putExtra(PhonePlayerIntent.EXTRA_URL, "file:///dev/null")
             .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_ENABLED, true)
+            .putExtra(PhonePlayerIntent.EXTRA_AMBIENT_LANDSCAPE, true)
         val controller = Robolectric.buildActivity(PhonePlayerActivity::class.java, intent)
             .create().start().resume()
         val activity = controller.get()
