@@ -471,7 +471,13 @@ class MainActivity : AppCompatActivity(), FlutterEngineConfigurator {
 
     private var configuredEngine: FlutterEngine? = null
 
+    private var hlsServiceChannel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        com.spyou.watch_app.download.HlsDownloadService.detach(hlsServiceChannel)
+        hlsServiceChannel = com.spyou.watch_app.download.HlsDownloadService.attach(
+            applicationContext, flutterEngine.dartExecutor.binaryMessenger,
+        )
         // Idempotent: called by hand in onCreate, and again if the fragment ever
         // does it too.
         if (configuredEngine === flutterEngine) return
@@ -2188,6 +2194,8 @@ class MainActivity : AppCompatActivity(), FlutterEngineConfigurator {
     }
 
     override fun onDestroy() {
+        com.spyou.watch_app.download.HlsDownloadService.detach(hlsServiceChannel)
+        hlsServiceChannel = null
         campaignDisplay.close()
         companionRemote.detach(this)
         // Only the activity that owns the receiver tears it down (a recreated

@@ -26,7 +26,11 @@ class TorrentDownloadService : Service() {
         } else {
             startForeground(NOTI_ID, n)
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
     }
 
     private fun buildNotification(): Notification {

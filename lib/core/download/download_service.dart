@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -11,6 +13,7 @@ import '../platform/apple_tv.dart';
 import 'download_prefs.dart';
 import 'hls_download_journal.dart';
 import 'hls_downloader.dart';
+import 'video_destination.dart';
 
 /// Foreground-service host for HLS downloads so they continue with the app
 /// backgrounded, screen off, or swiped away (Android). The UI isolate resolves
@@ -20,7 +23,40 @@ import 'hls_downloader.dart';
 /// small result files so the UI can reconcile work finished while it was killed.
 class DownloadService {
   static final FlutterBackgroundService _service = FlutterBackgroundService();
-  static FlutterBackgroundService get instance => _service;
+  static final instance = DownloadService._();
+
+  DownloadService._();
+
+  static const _android = MethodChannel('zangetsu/hls_service');
+  static const _worker = MethodChannel('zangetsu/hls_worker');
+  final _events = StreamController<Map<Object?, Object?>>.broadcast();
+
+  Stream<Map<String, dynamic>?> on(String method) => Platform.isAndroid
+      ? _events.stream
+            .where((event) => event['method'] == method)
+            .map(_eventData)
+      : _service.on(method);
+
+  Future<bool> isRunning() async => Platform.isAndroid
+      ? await _android.invokeMethod<bool>('running') ?? false
+      : _service.isRunning();
+
+  Future<bool> startService() async => Platform.isAndroid
+      ? await _android.invokeMethod<bool>('start') ?? false
+      : _service.startService();
+
+  void invoke(String method, [Map<String, dynamic>? data]) {
+    if (Platform.isAndroid) {
+      unawaited(
+        _android.invokeMethod<void>('command', {
+          'method': method,
+          'data': data,
+        }),
+      );
+    } else {
+      _service.invoke(method, data);
+    }
+  }
 
   static const String channelId = 'zangetsu_downloads';
   static const String sharedDir = 'Zangetsu';
@@ -33,6 +69,14 @@ class DownloadService {
   /// throws a string if nothing registered.
   static Future<void> initialize() async {
     if (isAppleTv) return;
+    if (Platform.isAndroid) {
+      _android.setMethodCallHandler((call) async {
+        if (call.method == 'event') {
+          instance._events.add(call.arguments as Map<Object?, Object?>);
+        }
+      });
+      return;
+    }
     try {
       await _service.configure(
         androidConfiguration: AndroidConfiguration(
@@ -75,9 +119,60 @@ bool _iosOnBackground(ServiceInstance service) => true;
 
 /// Background-isolate entry point. Must be top-level + vm:entry-point.
 @pragma('vm:entry-point')
-void downloadServiceOnStart(ServiceInstance service) async {
+void downloadServiceOnStart(ServiceInstance service) {
   DartPluginRegistrant.ensureInitialized();
+  unawaited(
+    _runDownloadWorker(
+      on: service.on,
+      emit: service.invoke,
+      stop: service.stopSelf,
+      notify: (_, _) async {},
+    ),
+  );
+}
 
+Map<String, dynamic>? _eventData(Map<Object?, Object?> event) {
+  final data = event['data'];
+  return data is Map ? Map<String, dynamic>.from(data) : null;
+}
+
+@pragma('vm:entry-point')
+void androidHlsWorker() {
+  WidgetsFlutterBinding.ensureInitialized();
+  final commands = StreamController<Map<Object?, Object?>>.broadcast();
+  DownloadService._worker.setMethodCallHandler((call) async {
+    if (call.method == 'command') {
+      commands.add(call.arguments as Map<Object?, Object?>);
+    }
+  });
+  unawaited(
+    _runDownloadWorker(
+      on: (method) => commands.stream
+          .where((event) => event['method'] == method)
+          .map(_eventData),
+      emit: (method, data) {
+        unawaited(
+          DownloadService._worker.invokeMethod<void>('event', {
+            'method': method,
+            'data': data,
+          }),
+        );
+      },
+      stop: () => DownloadService._worker.invokeMethod<void>('stop'),
+      notify: (title, content) => DownloadService._worker.invokeMethod<void>(
+        'notification',
+        {'title': title, 'content': content},
+      ),
+    ),
+  );
+}
+
+Future<void> _runDownloadWorker({
+  required Stream<Map<String, dynamic>?> Function(String) on,
+  required void Function(String, Map<String, dynamic>) emit,
+  required FutureOr<void> Function() stop,
+  required Future<void> Function(String, String) notify,
+}) async {
   final dio = Dio(
     BaseOptions(
       headers: {'User-Agent': 'Mozilla/5.0 (Zangetsu) Chrome/120.0'},
@@ -95,15 +190,6 @@ void downloadServiceOnStart(ServiceInstance service) async {
   var parallelLimit = 3;
   // Live worker count — [pump] tops it back up to [parallelLimit] as jobs arrive.
   var running = 0;
-
-  Future<void> setNotif(String title, String content) async {
-    if (service is AndroidServiceInstance) {
-      await service.setForegroundNotificationInfo(
-        title: title,
-        content: content,
-      );
-    }
-  }
 
   // Download ONE HLS job end-to-end. Fully self-contained (its own output
   // sink + local state in [HlsDownloader]), so multiple runJob() calls are
@@ -130,8 +216,8 @@ void downloadServiceOnStart(ServiceInstance service) async {
           job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
       final connections = job['connections'] as int?;
 
-      await setNotif('Downloading $showTitle', '$label · 0%');
-      service.invoke('progress', {'id': id, 'progress': 0.0});
+      await notify('Downloading $showTitle', '$label · 0%');
+      emit('progress', {'id': id, 'progress': 0.0});
 
       var lastPct = -1;
       final progressClock = Stopwatch()..start();
@@ -147,11 +233,11 @@ void downloadServiceOnStart(ServiceInstance service) async {
           final now = progressClock.elapsedMilliseconds;
           if (p < 1 && now - lastProgressMs < 500) return;
           lastProgressMs = now;
-          service.invoke('progress', {'id': id, 'progress': p});
+          emit('progress', {'id': id, 'progress': p});
           final pct = (p * 100).floor();
           if (pct != lastPct) {
             lastPct = pct;
-            setNotif('Downloading $showTitle', '$label · $pct%');
+            notify('Downloading $showTitle', '$label · $pct%');
           }
         },
         canceled: () => canceled.contains(id),
@@ -161,35 +247,54 @@ void downloadServiceOnStart(ServiceInstance service) async {
         await _writeResult(id, status: 'canceled');
         await journal.remove(id);
         await journal.clearCheckpoints(id);
-        service.invoke('failed', {'id': id, 'canceled': true});
+        emit('failed', {'id': id, 'canceled': true});
         return;
       }
       if (failReason != null) {
         await _writeResult(id, status: 'failed', error: failReason);
         await journal.remove(id);
-        service.invoke('failed', {'id': id, 'error': failReason});
+        emit('failed', {'id': id, 'error': failReason});
         return;
       }
 
-      // Hand the local temp back to the main isolate to FINALIZE: remux the
-      // concatenated TS into a real MP4 (Android MediaMuxer) and move it into
-      // shared storage / the user's SAF tree. Neither MediaMuxer nor the SAF/
-      // MediaStore move is reachable from this background isolate.
       final customUri = job['customUri'] as String?;
+      var path = outputPath;
+      final nativeFinalization =
+          Platform.isAndroid && job['keepPrivate'] is bool;
+      if (nativeFinalization) {
+        emit('finalizing', {'id': id});
+        path = await _finalizeAndroid(
+          outputPath,
+          job,
+          () => canceled.contains(id),
+        );
+        if (canceled.remove(id)) {
+          await journal.remove(id);
+          await journal.clearCheckpoints(id);
+          return;
+        }
+      }
       await _writeResult(
         id,
         status: 'done',
-        filePath: outputPath,
-        needsFinalize: true,
+        filePath: path,
+        needsFinalize: !nativeFinalization,
         customUri: customUri,
         sharedSubDir: sharedSubDir,
       );
       await journal.remove(id);
       await journal.clearCheckpoints(id);
-      service.invoke('done', {
+      if (nativeFinalization && path != outputPath) {
+        await _deleteIfPresent(File(outputPath));
+        final remuxed =
+            '${outputPath.substring(0, outputPath.lastIndexOf('.'))}.mp4';
+        if (path != remuxed) await _deleteIfPresent(File(remuxed));
+        await _deleteIfPresent(File('$outputPath$hlsAudioSuffix'));
+      }
+      emit('done', {
         'id': id,
-        'filePath': outputPath,
-        'needsFinalize': true,
+        'filePath': path,
+        'needsFinalize': !nativeFinalization,
         'customUri': customUri,
         'sharedSubDir': sharedSubDir,
       });
@@ -198,7 +303,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
         await _writeResult(id, status: 'canceled');
         await journal?.remove(id);
         await journal?.clearCheckpoints(id);
-        service.invoke('failed', {'id': id, 'canceled': true});
+        emit('failed', {'id': id, 'canceled': true});
       } else {
         await _writeResult(
           id,
@@ -206,10 +311,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
           error: 'Background download stopped',
         );
         await journal?.remove(id);
-        service.invoke('failed', {
-          'id': id,
-          'error': 'Background download stopped',
-        });
+        emit('failed', {'id': id, 'error': 'Background download stopped'});
       }
     } finally {
       runningIds.remove(id);
@@ -224,12 +326,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
       await runJob(queue.removeAt(0));
     }
     running--;
-    if (running == 0) {
-      if (service is AndroidServiceInstance) {
-        await service.setAsBackgroundService();
-      }
-      if (running == 0 && queue.isEmpty) await service.stopSelf();
-    }
+    if (running == 0 && queue.isEmpty) await stop();
   }
 
   // Spawn workers until [parallelLimit] are live (or the queue empties). Called
@@ -238,9 +335,6 @@ void downloadServiceOnStart(ServiceInstance service) async {
   void pump() {
     final limit = parallelLimit.clamp(1, DownloadPrefs.parallelMax);
     while (running < limit && queue.isNotEmpty) {
-      if (running == 0 && service is AndroidServiceInstance) {
-        service.setAsForegroundService();
-      }
       running++;
       workerLoop();
     }
@@ -275,7 +369,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
         status: 'failed',
         error: 'Could not queue download',
       );
-      service.invoke('failed', {'id': id, 'error': 'Could not queue download'});
+      emit('failed', {'id': id, 'error': 'Could not queue download'});
     }
   }
 
@@ -288,7 +382,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
     } catch (_) {}
   }
 
-  service.on('download').listen((data) async {
+  on('download').listen((data) async {
     if (data == null) return;
     final id = data['id'] as String?;
     if (id != null) canceled.remove(id);
@@ -296,18 +390,18 @@ void downloadServiceOnStart(ServiceInstance service) async {
     if (p is int) parallelLimit = p;
     await queueJob(data);
   });
-  service.on('sync').listen((_) => unawaited(restorePendingJobs()));
+  on('sync').listen((_) => unawaited(restorePendingJobs()));
   // Live setting change: raising the limit mid-batch starts queued episodes
   // right away (pump spawns the extra workers). Lowering it just stops NEW
   // workers spawning — running downloads are never interrupted.
-  service.on('setParallel').listen((data) {
+  on('setParallel').listen((data) {
     final n = data?['n'];
     if (n is int) {
       parallelLimit = n;
       pump();
     }
   });
-  service.on('cancel').listen((data) async {
+  on('cancel').listen((data) async {
     final id = data?['id'] as String?;
     if (id != null) {
       canceled.add(id);
@@ -320,9 +414,10 @@ void downloadServiceOnStart(ServiceInstance service) async {
       } catch (_) {}
     }
   });
-  service.on('stop').listen((_) => service.stopSelf());
+  on('stop').listen((_) => stop());
 
   await restorePendingJobs();
+  if (Platform.isAndroid && running == 0 && queuedIds.isEmpty) await stop();
 }
 
 /// Persist a completion marker the UI reconciles on next launch (covers
@@ -358,4 +453,85 @@ Future<void> _writeResult(
     );
     await partial.rename(f.path);
   } catch (_) {}
+}
+
+Future<void> _deleteIfPresent(File file) async {
+  try {
+    await file.delete();
+  } on FileSystemException {
+    // A retried cleanup can encounter a file already removed.
+  }
+}
+
+Future<String> _finalizeAndroid(
+  String input,
+  Map<String, dynamic> job,
+  bool Function() canceled,
+) async {
+  final stem = input.substring(0, input.lastIndexOf('.'));
+  final output = '$stem.mp4';
+  final partial = File('$output.part');
+  final audio = File('$input$hlsAudioSuffix');
+  final separateAudio = await audio.exists();
+  var local = input;
+  final worker = DownloadService._worker;
+  final remuxed = await worker.invokeMethod<bool>('remux', {
+    'input': input,
+    'output': partial.path,
+    if (separateAudio) 'audio': audio.path,
+  });
+  if (canceled()) {
+    await _deleteIfPresent(partial);
+    await _deleteIfPresent(File(input));
+    await _deleteIfPresent(audio);
+    return input;
+  }
+  if (remuxed == true) {
+    await partial.rename(output);
+    local = output;
+  } else if (separateAudio) {
+    throw const FormatException('Could not preserve the separate audio track');
+  }
+  final customUri = job['customUri'] as String?;
+  final subDir = job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
+  try {
+    switch (videoDestination(
+      keepPrivate: job['keepPrivate'] as bool,
+      locationUri: customUri,
+    )) {
+      case VideoDestination.privateStorage:
+        return local;
+      case VideoDestination.detectedVolume:
+        final dir = Directory('$customUri/$subDir');
+        await dir.create(recursive: true);
+        final target = '${dir.path}/${File(local).uri.pathSegments.last}';
+        if (await File(target).exists()) return local;
+        final staging = File('$target.part');
+        try {
+          await File(local).copy(staging.path);
+          if (canceled()) return local;
+          await staging.rename(target);
+          return target;
+        } finally {
+          await _deleteIfPresent(staging);
+        }
+      case VideoDestination.safTree:
+        final path = await worker.invokeMethod<String>('saf', {
+          'input': local,
+          'tree': customUri,
+        });
+        return path ?? local;
+      case VideoDestination.publicDownloads:
+        final path = await worker.invokeMethod<String>('publicDownloads', {
+          'input': local,
+          'directory': subDir,
+        });
+        return path ?? local;
+    }
+  } catch (_) {
+    // Keep a playable private copy when the selected destination disappears.
+    return local;
+  } finally {
+    if (canceled() && local != input) await _deleteIfPresent(File(local));
+  }
 }

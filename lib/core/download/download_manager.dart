@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'package:watch_app/core/hive/safe_box.dart';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:watch_app/core/hive/safe_box.dart';
 import 'package:background_downloader/background_downloader.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -213,6 +213,12 @@ class DownloadManager extends ChangeNotifier {
         _put(rec.copyWith(status: DownloadStatus.downloading, progress: p));
         notifyListeners();
       });
+      svc.on('finalizing').listen((d) {
+        final rec = _records[d?['id']];
+        if (rec == null || _isCanceled(rec.id)) return;
+        _put(rec.copyWith(status: DownloadStatus.finalizing));
+        notifyListeners();
+      });
       svc.on('done').listen((d) async {
         final id = d?['id'] as String?;
         if (id == null) return;
@@ -296,7 +302,7 @@ class DownloadManager extends ChangeNotifier {
   /// away (app backgrounded or killed), finalizing + marking done. Safe to
   /// call on every resume: handled markers are deleted, and records already
   /// done/canceled are skipped. Non-blocking; call with unawaited.
-  Future<void> reconcileBackgroundResults() => _reconcileServiceResults();
+  Future<void> reconcileBackgroundResults() => _recoverBackgroundHlsJobs();
 
   /// Read completion markers written by the service while the app was killed,
   /// apply them to records, then delete them.
@@ -381,7 +387,7 @@ class DownloadManager extends ChangeNotifier {
       }
     } catch (e) {
       AppLogger.instance.log(
-        '[download] could not resume background HLS jobs: $e',
+        '[download.recovery] could not resume HLS jobs (${e.runtimeType})',
         level: 'W',
       );
     }
@@ -824,9 +830,9 @@ class DownloadManager extends ChangeNotifier {
         'label': 'E${rec.episodeNumber?.toInt() ?? ''}',
         'showTitle': rec.showTitle,
         'sharedSubDir': '$_sharedDir/$safeShow',
-        // Custom SAF folder (if any): the isolate can't SAF-write, so it hands
-        // the local temp back and the main isolate moves it into this tree.
+        // Preserve the destination selected when this job was queued.
         'customUri': _downloadPrefs.locationUri,
+        'keepPrivate': _downloadPrefs.keepPrivate,
         // How many episodes run at once + segment connections per download.
         'parallel': _downloadPrefs.parallelDownloads,
         'connections': _downloadPrefs.connectionsPerDownload,
@@ -839,8 +845,13 @@ class DownloadManager extends ChangeNotifier {
       }
 
       final service = DownloadService.instance;
-      if (!await service.isRunning()) await service.startService();
-      service.invoke('download', job);
+      if (await service.isRunning()) {
+        service.invoke('download', job);
+      } else if (!await service.startService()) {
+        if (_isCanceled(rec.id)) return;
+        _put(rec.copyWith(status: DownloadStatus.queued));
+        notifyListeners();
+      }
     } catch (_) {
       await journal?.remove(rec.id);
       if (_isCanceled(rec.id)) return;

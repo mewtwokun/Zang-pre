@@ -86,13 +86,14 @@
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="portrait"
             tools:replace="android:screenOrientation"/>
-        <!-- flutter_background_service declares this service but without a
-             foregroundServiceType, which Android 14+ requires for dataSync.
-             Same attrs as the plugin + the type (merged, no conflict). -->
-        <service
-            android:name="id.flutter.flutter_background_service.BackgroundService"
-            android:enabled="true"
-            android:exported="true"
+        <service android:name="id.flutter.flutter_background_service.BackgroundService"
+            tools:node="remove" />
+        <receiver android:name="id.flutter.flutter_background_service.WatchdogReceiver"
+            tools:node="remove" />
+        <receiver android:name="id.flutter.flutter_background_service.BootReceiver"
+            tools:node="remove" />
+        <service android:name=".download.HlsDownloadService"
+            android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
         <!-- Keeps the process alive for native torrent downloads (phase 2). -->
