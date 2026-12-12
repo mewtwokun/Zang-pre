@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../app_mode.dart';
@@ -14,6 +13,7 @@ import '../tv/tv_list_focusable.dart';
 import 'anilist_custom_lists_sheet.dart';
 import '../tracker/tracker.dart';
 import '../tracker/tracker_item_url.dart';
+import 'sized_cached_image.dart';
 
 /// Per-card editor for ONE tracker's library entry (AniList / MAL). Unlike the
 /// own-list sheet ([showListStatusSheet]) — which mirrors a change to every
@@ -349,7 +349,7 @@ class _TrackerEntrySheetState extends State<_TrackerEntrySheet> {
               height: 62,
               child: cover == null || cover.isEmpty
                   ? ColoredBox(color: AppColors.surface2)
-                  : CachedNetworkImage(
+                  : SizedCachedImage(
                       imageUrl: cover,
                       httpHeaders: widget.item.coverHeaders,
                       fit: BoxFit.cover,

@@ -1,0 +1,36 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
+
+void main() {
+  int? w(BoxConstraints c, [double dpr = 3]) =>
+      SizedCachedImage.decodeWidthFor(c, dpr);
+
+  test('a bounded box decodes at its pixel width', () {
+    expect(w(BoxConstraints.tight(const Size(100, 40))), 300);
+  });
+
+  test('a tall box keeps room for a wide picture (16:9 of the height)', () {
+    // 100 wide, 150 tall: cover on a 16:9 picture needs ~267 logical px wide.
+    expect(
+      w(BoxConstraints.tight(const Size(100, 150))),
+      (150 * 16 / 9 * 3).ceil(),
+    );
+  });
+
+  test('never decodes wider than the cap', () {
+    expect(
+      w(BoxConstraints.tight(const Size(1200, 800))),
+      SizedCachedImage.maxDecodeWidth,
+    );
+  });
+
+  test('no usable size leaves the image decoding as before', () {
+    expect(w(const BoxConstraints()), isNull);
+    expect(w(BoxConstraints.tight(Size.zero)), isNull);
+  });
+
+  test('only the height bounded still sizes from it', () {
+    expect(w(const BoxConstraints(maxHeight: 90)), (90 * 16 / 9 * 3).ceil());
+  });
+}
