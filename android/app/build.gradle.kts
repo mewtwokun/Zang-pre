@@ -179,11 +179,13 @@ android {
                 signingConfigs.getByName("debug")
         }
         release {
-            signingConfig = if (hasReleaseKeystore)
+            val backgroundDownloadsTest = System.getenv("ZANGETSU_BACKGROUND_DOWNLOADS_TEST") == "1"
+            signingConfig = if (hasReleaseKeystore && !backgroundDownloadsTest)
                 signingConfigs.getByName("release")
             else
                 signingConfigs.getByName("debug")
             if (isNightly) applicationIdSuffix = ".nightly"
+            if (backgroundDownloadsTest) applicationIdSuffix = ".backgrounddownloads"
 
             // Minification stays OFF: CloudStream `.cs3` plugins are external
             // DEX loaded at runtime that link BY NAME against the bundled
