@@ -108,7 +108,13 @@ class HlsDownloader {
     }
 
     // 2. Parse segments + (optional) AES-128 key reference.
-    final pl = _parseMedia(playlist, mediaUrl);
+    final _MediaPlaylist pl;
+    try {
+      pl = _parseMedia(playlist, mediaUrl);
+    } on FormatException catch (error) {
+      await dropAudio();
+      return error.message;
+    }
     if (pl.segments.isEmpty) return 'empty playlist (no segments)';
 
     // The native iOS path only accepts complete, clear playlists whose
@@ -132,14 +138,15 @@ class HlsDownloader {
     }
     if (canceled()) return 'canceled';
 
-    // 3. Fetch the decryption key if the stream is encrypted.
-    Uint8List? key;
-    if (pl.keyUrl != null) {
-      key = await _fetchBytes(pl.keyUrl!, headers);
+    final keys = <String, Uint8List>{};
+    for (final encryption in [pl.initEncryption, ...pl.encryption].nonNulls) {
+      if (keys.containsKey(encryption.url)) continue;
+      final key = await _fetchBytes(encryption.url, headers);
       if (key == null || key.length != 16) {
         await dropAudio();
         return 'AES key fetch failed';
       }
+      keys[encryption.url] = key;
     }
 
     // Keep the complete resolved identity, including the query and the
@@ -152,7 +159,7 @@ class HlsDownloader {
             playlist,
             pl.initUrl,
             ...pl.segments,
-            key,
+            keys,
           ]);
     Future<Uint8List?> readOrFetch(int index, String uri) async {
       final cached = await checkpoint?.read(index);
@@ -163,12 +170,15 @@ class HlsDownloader {
         range: index < 0 ? pl.initRange : pl.ranges[index],
       );
       if (bytes == null || bytes.isEmpty || canceled()) return null;
-      if (index >= 0 && key != null) {
+      final encryption = index < 0 ? pl.initEncryption : pl.encryption[index];
+      if (encryption != null) {
         if (bytes.length % 16 != 0) return null;
+        final iv = encryption.iv;
+        if (index < 0 && iv == null) return null;
         bytes = await compute(_decryptSegment, (
           data: bytes,
-          key: key,
-          iv: pl.explicitIv ?? hlsSeqIv(pl.mediaSequence + index),
+          key: keys[encryption.url]!,
+          iv: iv ?? hlsSeqIv(pl.mediaSequence + index),
         ));
       }
       if (index >= 0 && pl.initUrl == null) bytes = hlsStripToTsSync(bytes);
@@ -373,49 +383,62 @@ class HlsDownloader {
 
   _MediaPlaylist _parseMedia(String text, String mediaUrl) {
     final pl = _MediaPlaylist();
-    final lines = text.split(RegExp(r'\r?\n'));
     String? previousUri;
+    String? rangeSpec;
     ({int start, int end})? previousRange;
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i].trim();
+    _HlsEncryption? encryption;
+    var expectSegment = false;
+    for (final raw in text.split(RegExp(r'\r?\n'))) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
       if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
         pl.mediaSequence = int.tryParse(line.split(':').last.trim()) ?? 0;
       } else if (line.startsWith('#EXT-X-KEY:')) {
-        final method =
-            RegExp(r'METHOD=([^,]+)').firstMatch(line)?.group(1) ?? 'NONE';
-        if (method.toUpperCase().contains('AES')) {
-          final uri = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
-          if (uri != null) pl.keyUrl = _resolveRef(uri, mediaUrl);
-          final iv = RegExp(r'IV=([0-9A-Fa-fxX]+)').firstMatch(line)?.group(1);
-          if (iv != null) pl.explicitIv = hlsParseHexIv(iv);
+        final method = hlsAttr(line, 'METHOD')?.toUpperCase() ?? 'NONE';
+        final uri = hlsAttr(line, 'URI');
+        if (method == 'NONE') {
+          encryption = null;
+        } else if (method == 'AES-128' && uri != null) {
+          final iv = hlsAttr(line, 'IV');
+          encryption = (
+            url: _resolveRef(uri, mediaUrl),
+            iv: iv == null ? null : hlsParseHexIv(iv),
+          );
+        } else {
+          throw const FormatException('Unsupported HLS segment encryption');
         }
       } else if (line.startsWith('#EXT-X-MAP:')) {
-        final uri = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
+        final uri = hlsAttr(line, 'URI');
         if (uri != null) {
-          pl.initUrl = _resolveRef(uri, mediaUrl);
-          pl.initRange = _parseByteRange(hlsAttr(line, 'BYTERANGE'), 0);
+          final init = _resolveRef(uri, mediaUrl);
+          final range = _parseByteRange(hlsAttr(line, 'BYTERANGE'), 0);
+          if (pl.initUrl != null &&
+              (pl.initUrl != init || pl.initRange != range)) {
+            throw const FormatException('HLS initialization changed');
+          }
+          pl.initUrl = init;
+          pl.initRange = range;
+          pl.initEncryption = encryption;
         }
       } else if (line.startsWith('#EXTINF:')) {
-        String? rangeSpec;
-        for (var j = i + 1; j < lines.length; j++) {
-          final c = lines[j].trim();
-          if (c.startsWith('#EXT-X-BYTERANGE:')) {
-            rangeSpec = c.substring('#EXT-X-BYTERANGE:'.length);
-          }
-          if (c.isEmpty || c.startsWith('#')) continue;
-          final uri = _resolveRef(c, mediaUrl);
-          final range = _parseByteRange(
-            rangeSpec,
-            previousUri == uri && previousRange != null
-                ? previousRange.end + 1
-                : null,
-          );
-          pl.segments.add(uri);
-          pl.ranges.add(range);
-          previousUri = uri;
-          previousRange = range;
-          break;
-        }
+        expectSegment = true;
+      } else if (line.startsWith('#EXT-X-BYTERANGE:')) {
+        rangeSpec = line.substring('#EXT-X-BYTERANGE:'.length);
+      } else if (!line.startsWith('#') && expectSegment) {
+        final uri = _resolveRef(line, mediaUrl);
+        final range = _parseByteRange(
+          rangeSpec,
+          previousUri == uri && previousRange != null
+              ? previousRange.end + 1
+              : null,
+        );
+        pl.segments.add(uri);
+        pl.ranges.add(range);
+        pl.encryption.add(encryption);
+        previousUri = uri;
+        previousRange = range;
+        rangeSpec = null;
+        expectSegment = false;
       }
     }
     return pl;
@@ -516,12 +539,14 @@ class HlsDownloader {
   }
 }
 
+typedef _HlsEncryption = ({String url, Uint8List? iv});
+
 class _MediaPlaylist {
   final List<String> segments = [];
   final List<({int start, int end})?> ranges = [];
   ({int start, int end})? initRange;
-  String? keyUrl;
-  Uint8List? explicitIv;
+  final List<_HlsEncryption?> encryption = [];
+  _HlsEncryption? initEncryption;
   int mediaSequence = 0;
 
   /// fMP4 initialization segment (`#EXT-X-MAP:URI="…"`) — the ftyp+moov header

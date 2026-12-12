@@ -270,7 +270,13 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     }
 
     private func publish(_ plan: Plan) throws {
-        let output = documents.appendingPathComponent(plan.output)
+        var output = documents.appendingPathComponent(plan.output)
+        if plan.fragmented { output = output.deletingPathExtension().appendingPathExtension("mp4") }
+        if files.fileExists(atPath: output.path) {
+            // A crash can occur after the final rename and before the marker.
+            // This path belongs to this job's private staging directory.
+            try files.removeItem(at: output)
+        }
         let partial = output.appendingPathExtension("native-part")
         defer { try? files.removeItem(at: partial) }
         try? files.removeItem(at: partial)

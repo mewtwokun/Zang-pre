@@ -288,13 +288,18 @@ class DownloadManager extends ChangeNotifier {
         notifyListeners();
       });
       for (final status in [
+        DownloadStatus.downloading,
         DownloadStatus.finalizing,
         DownloadStatus.waitingForNetwork,
         DownloadStatus.retrying,
       ]) {
         svc.on(status.name).listen((d) {
           final rec = _records[d?['id']];
-          if (rec == null || _isCanceled(rec.id)) return;
+          if (rec == null ||
+              _isCanceled(rec.id) ||
+              rec.status == DownloadStatus.done ||
+              rec.status == DownloadStatus.paused)
+            return;
           _put(rec.copyWith(status: status));
           notifyListeners();
         });

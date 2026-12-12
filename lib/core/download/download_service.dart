@@ -277,7 +277,7 @@ Future<void> _runDownloadWorker({
       }
 
       await notify('Downloading $showTitle', '$label · 0%');
-      emit('progress', {'id': id, 'progress': 0.0});
+      emit('downloading', {'id': id});
 
       final useNativeIos =
           Platform.isIOS &&
@@ -394,7 +394,7 @@ Future<void> _runDownloadWorker({
           return;
         }
       }
-      await _writeResult(
+      if (!await _writeResult(
         id,
         status: 'done',
         filePath: path,
@@ -402,7 +402,10 @@ Future<void> _runDownloadWorker({
         subtitles: subtitleRecords,
         customUri: customUri,
         sharedSubDir: sharedSubDir,
-      );
+      )) {
+        emit('retrying', {'id': id});
+        return;
+      }
       await journal.remove(id);
       await journal.clearCheckpoints(id);
       if (nativeFinalization && path != outputPath) {
@@ -565,7 +568,7 @@ Future<void> _runDownloadWorker({
 
 /// Persist a completion marker the UI reconciles on next launch (covers
 /// downloads that finished while the app was killed).
-Future<void> _writeResult(
+Future<bool> _writeResult(
   String id, {
   required String status,
   String? filePath,
@@ -597,7 +600,10 @@ Future<void> _writeResult(
       flush: true,
     );
     await partial.rename(f.path);
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<void> _deleteIfPresent(File file) async {

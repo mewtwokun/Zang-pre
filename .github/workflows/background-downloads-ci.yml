@@ -94,6 +94,9 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - if: '!cancelled()'
         run: flutter test
+      - name: Verify decoded HLS media, duration, and audio
+        if: '!cancelled()'
+        run: flutter test tool/download_media_integrity_test.dart
 
   ios:
     if: github.ref == 'refs/heads/fix/background-downloads'
