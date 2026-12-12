@@ -95,7 +95,9 @@ android {
     // harmless to the per-ABI (arm) split builds.
     packaging {
         jniLibs {
-            excludes += listOf("**/x86/**", "**/x86_64/**")
+            if (System.getenv("ZANGETSU_DOWNLOADS_EMULATOR") != "1") {
+                excludes += listOf("**/x86/**", "**/x86_64/**")
+            }
             if (System.getenv("ZANGETSU_BACKGROUND_DOWNLOADS_TEST") == "1") {
                 excludes += "**/armeabi-v7a/**"
             }
