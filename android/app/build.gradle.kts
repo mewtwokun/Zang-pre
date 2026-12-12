@@ -96,6 +96,9 @@ android {
     packaging {
         jniLibs {
             excludes += listOf("**/x86/**", "**/x86_64/**")
+            if (System.getenv("ZANGETSU_BACKGROUND_DOWNLOADS_TEST") == "1") {
+                excludes += "**/armeabi-v7a/**"
+            }
             // Piper voice engine: downloaded on first use (see PiperStore), so it
             // adds nothing to the APK. Names are specific to sherpa-onnx.
             excludes += listOf(

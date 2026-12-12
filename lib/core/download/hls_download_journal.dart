@@ -8,6 +8,17 @@ class HlsDownloadJournal {
 
   final Directory directory;
 
+  Directory checkpoints(String id) =>
+      Directory('${directory.path}/segments/${_fileName(id)}');
+
+  Future<void> clearCheckpoints(String id) async {
+    try {
+      await checkpoints(id).delete(recursive: true);
+    } on FileSystemException {
+      // No cached segments, or cleanup can be retried later.
+    }
+  }
+
   Future<void> save(Map<String, dynamic> job) async {
     final id = job['id'];
     if (id is! String || id.isEmpty) {
@@ -16,7 +27,9 @@ class HlsDownloadJournal {
 
     await directory.create(recursive: true);
     final file = File('${directory.path}/${_fileName(id)}.json');
-    final temporary = File('${file.path}.tmp');
+    final temporary = File(
+      '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+    );
     await temporary.writeAsString(
       jsonEncode({
         'savedAt': DateTime.now().millisecondsSinceEpoch,

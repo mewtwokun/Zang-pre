@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:pointycastle/export.dart';
 
 import '../playback/hls.dart';
+import 'hls_segment_checkpoint.dart';
 import 'webvtt_merge.dart';
 
 /// Added to a download's output path for the separate audio track it saves
@@ -27,7 +28,6 @@ class HlsDownloader {
   final Dio _dio;
 
   static const int _concurrency = 4; // parallel segment fetches
-  static const int _maxAhead = 32; // cap out-of-order buffer (memory bound)
 
   /// Tries per segment. Three, not more: a segment that fails three times with
   /// a growing gap between attempts is not a blip, and a thousand-segment
@@ -50,9 +50,13 @@ class HlsDownloader {
     required void Function(double progress) onProgress,
     required bool Function() canceled,
     int? connections,
+    Directory? checkpointDirectory,
   }) async {
     // Segment-fetch parallelism for THIS download (clamped); defaults to 4.
-    final concurrency = (connections ?? _concurrency).clamp(1, _concurrency * 4);
+    final concurrency = (connections ?? _concurrency).clamp(
+      1,
+      _concurrency * 4,
+    );
     // 1. Resolve a master playlist down to a media (segment) playlist.
     final media = await _resolveMediaPlaylist(url, headers, preferredQuality);
     if (media == null) return 'playlist unreachable';
@@ -78,6 +82,9 @@ class HlsDownloader {
         onProgress: (p) => onProgress(p * _audioShare),
         canceled: canceled,
         connections: connections,
+        checkpointDirectory: checkpointDirectory == null
+            ? null
+            : Directory('${checkpointDirectory.path}/audio'),
       );
       if (err == null) {
         hasAudioFile = true;
@@ -113,97 +120,87 @@ class HlsDownloader {
       }
     }
 
-    // 4. Download segments with bounded parallelism, writing strictly in order.
-    final file = File(outputPath);
-    await file.parent.create(recursive: true);
-    final sink = file.openWrite();
-    final pending = <int, Uint8List>{};
+    // Keep the complete resolved identity, including the query and the
+    // decryption key, in the digest. A refreshed signed URL can identify
+    // different media, so it is never assumed equivalent.
+    final checkpoint = checkpointDirectory == null
+        ? null
+        : HlsSegmentCheckpoint(checkpointDirectory, [
+            mediaUrl,
+            playlist,
+            pl.initUrl,
+            ...pl.segments,
+            key,
+          ]);
+    Future<Uint8List?> readOrFetch(int index, String uri) async {
+      final cached = await checkpoint?.read(index);
+      if (cached != null) return cached;
+      var bytes = await _fetchBytes(
+        uri,
+        headers,
+        range: index < 0 ? pl.initRange : pl.ranges[index],
+      );
+      if (bytes == null || bytes.isEmpty || canceled()) return null;
+      if (index >= 0 && key != null) {
+        if (bytes.length % 16 != 0) return null;
+        bytes = await compute(_decryptSegment, (
+          data: bytes,
+          key: key,
+          iv: pl.explicitIv ?? hlsSeqIv(pl.mediaSequence + index),
+        ));
+      }
+      if (index >= 0 && pl.initUrl == null) bytes = hlsStripToTsSync(bytes);
+      if (bytes.isEmpty || canceled()) return null;
+      await checkpoint?.write(index, bytes);
+      return bytes;
+    }
+
+    final output = File(outputPath);
+    await output.parent.create(recursive: true);
+    final partial = File('$outputPath.part');
+    final file = await partial.open(mode: FileMode.write);
     final total = pl.segments.length;
-    var nextIndex = 0;
-    var nextWrite = 0;
-    var done = 0;
-    var failed = false;
-    String? failReason;
+    var published = false;
+    try {
+      if (pl.initUrl case final initUrl?) {
+        final init = await readOrFetch(-1, initUrl);
+        if (init == null) return 'init segment fetch failed';
+        await file.writeFrom(init);
+      }
 
-    Future<void> worker() async {
-      while (true) {
-        if (failed || canceled()) return;
-        // Throttle so a slow early segment can't blow up the pending buffer.
-        while (nextIndex - nextWrite > _maxAhead && !failed && !canceled()) {
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-        }
-        if (failed || canceled()) return;
-        final i = nextIndex++;
-        if (i >= total) return;
-
-        Uint8List? bytes = await _fetchBytes(pl.segments[i], headers);
-        if (bytes == null) {
-          failed = true;
-          failReason ??= 'segment ${i + 1}/$total unreachable';
-          return;
-        }
-        if (key != null) {
-          final iv = pl.explicitIv ?? hlsSeqIv(pl.mediaSequence + i);
-          // Off the main isolate. AES-128-CBC here is pure Dart (PointyCastle),
-          // so a few MB per segment is real CPU work on the thread that draws
-          // frames — with up to 16 of these in flight, downloading an encrypted
-          // stream visibly stutters the UI. Decrypting is the only part heavy
-          // enough to be worth moving; fetching and writing are I/O and already
-          // yield.
-          //
-          // One isolate per segment is the right trade here: spawning costs a
-          // few ms against tens of ms of decryption, and only encrypted streams
-          // pay it at all — an unencrypted download never reaches this branch.
-          bytes = await compute(_decryptSegment, (
-            data: bytes,
-            key: key,
-            iv: iv,
-          ));
-        }
-        // TS segments only (fMP4 has an init header and no 0x47 sync): drop any
-        // decoy prefix so the saved file is clean TS external players can demux.
-        if (pl.initUrl == null) bytes = hlsStripToTsSync(bytes);
-        pending[i] = bytes;
-        // Flush every now-contiguous segment (sync, no await → no interleave).
-        while (pending.containsKey(nextWrite)) {
-          sink.add(pending.remove(nextWrite)!);
-          nextWrite++;
-          done++;
-          report(done / total);
+      // Each batch can hold at most one segment per connection. Save all
+      // successful fetches even when another segment in the same batch fails.
+      for (var start = 0; start < total; start += concurrency) {
+        if (canceled()) return 'canceled';
+        final end = (start + concurrency).clamp(0, total);
+        final batch = await Future.wait([
+          for (var i = start; i < end; i++) readOrFetch(i, pl.segments[i]),
+        ]);
+        if (canceled()) return 'canceled';
+        for (var i = 0; i < batch.length; i++) {
+          final bytes = batch[i];
+          if (bytes == null)
+            return 'segment ${start + i + 1}/$total unreachable';
+          await file.writeFrom(bytes);
+          report((start + i + 1) / total);
         }
       }
-    }
-
-    // fMP4: write the init segment FIRST so the file has its ftyp+moov header
-    // before the moof+mdat fragments — otherwise the result is unplayable. TS
-    // playlists have no `#EXT-X-MAP`, so initUrl is null and this is skipped
-    // (TS downloads are unchanged). The init segment is never encrypted.
-    if (pl.initUrl != null) {
-      final init = await _fetchBytes(pl.initUrl!, headers);
-      if (init == null) {
-        await sink.close();
-        try {
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-        await dropAudio();
-        return 'init segment fetch failed';
-      }
-      sink.add(init);
-    }
-
-    await Future.wait(List.generate(concurrency, (_) => worker()));
-    await sink.flush();
-    await sink.close();
-
-    if (failed || canceled() || nextWrite < total) {
-      try {
-        if (await file.exists()) await file.delete();
-      } catch (_) {}
-      await dropAudio();
+      await file.flush();
       if (canceled()) return 'canceled';
-      return failReason ?? 'incomplete ($nextWrite/$total segments)';
+      await partial.rename(outputPath);
+      published = true;
+      return null;
+    } finally {
+      await file.close();
+      if (!published) {
+        try {
+          await partial.delete();
+        } on FileSystemException {
+          // It may already have been removed.
+        }
+        await dropAudio();
+      }
     }
-    return null;
   }
 
   // ── Playlist resolution ───────────────────────────────────────────────────
@@ -295,10 +292,7 @@ class HlsDownloader {
       if (line.isEmpty) continue;
       if (line.startsWith('#EXTINF:')) {
         pending =
-            double.tryParse(
-              line.substring(8).split(',').first.trim(),
-            ) ??
-            0.0;
+            double.tryParse(line.substring(8).split(',').first.trim()) ?? 0.0;
         continue;
       }
       if (line.startsWith('#')) continue;
@@ -341,7 +335,11 @@ class HlsDownloader {
     HlsVariant best = variants.first;
     var bestDelta = 1 << 30;
     for (final v in variants) {
-      final h = int.tryParse(RegExp(r'(\d{3,4})').firstMatch(v.quality)?.group(1) ?? '') ?? 0;
+      final h =
+          int.tryParse(
+            RegExp(r'(\d{3,4})').firstMatch(v.quality)?.group(1) ?? '',
+          ) ??
+          0;
       final d = (h - want).abs();
       if (d < bestDelta) {
         bestDelta = d;
@@ -354,12 +352,15 @@ class HlsDownloader {
   _MediaPlaylist _parseMedia(String text, String mediaUrl) {
     final pl = _MediaPlaylist();
     final lines = text.split(RegExp(r'\r?\n'));
+    String? previousUri;
+    ({int start, int end})? previousRange;
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i].trim();
       if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
         pl.mediaSequence = int.tryParse(line.split(':').last.trim()) ?? 0;
       } else if (line.startsWith('#EXT-X-KEY:')) {
-        final method = RegExp(r'METHOD=([^,]+)').firstMatch(line)?.group(1) ?? 'NONE';
+        final method =
+            RegExp(r'METHOD=([^,]+)').firstMatch(line)?.group(1) ?? 'NONE';
         if (method.toUpperCase().contains('AES')) {
           final uri = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
           if (uri != null) pl.keyUrl = _resolveRef(uri, mediaUrl);
@@ -367,20 +368,47 @@ class HlsDownloader {
           if (iv != null) pl.explicitIv = hlsParseHexIv(iv);
         }
       } else if (line.startsWith('#EXT-X-MAP:')) {
-        // fMP4 init segment — must be written before any fragment. (We don't
-        // handle BYTERANGE inits, rare; the common case is a full init file.)
         final uri = RegExp(r'URI="([^"]+)"').firstMatch(line)?.group(1);
-        if (uri != null) pl.initUrl = _resolveRef(uri, mediaUrl);
+        if (uri != null) {
+          pl.initUrl = _resolveRef(uri, mediaUrl);
+          pl.initRange = _parseByteRange(hlsAttr(line, 'BYTERANGE'), 0);
+        }
       } else if (line.startsWith('#EXTINF:')) {
+        String? rangeSpec;
         for (var j = i + 1; j < lines.length; j++) {
           final c = lines[j].trim();
+          if (c.startsWith('#EXT-X-BYTERANGE:')) {
+            rangeSpec = c.substring('#EXT-X-BYTERANGE:'.length);
+          }
           if (c.isEmpty || c.startsWith('#')) continue;
-          pl.segments.add(_resolveRef(c, mediaUrl));
+          final uri = _resolveRef(c, mediaUrl);
+          final range = _parseByteRange(
+            rangeSpec,
+            previousUri == uri && previousRange != null
+                ? previousRange.end + 1
+                : null,
+          );
+          pl.segments.add(uri);
+          pl.ranges.add(range);
+          previousUri = uri;
+          previousRange = range;
           break;
         }
       }
     }
     return pl;
+  }
+
+  ({int start, int end})? _parseByteRange(String? spec, int? implicitStart) {
+    if (spec == null) return null;
+    final match = RegExp(r'^(\d+)(?:@(\d+))?$').firstMatch(spec.trim());
+    final length = int.tryParse(match?.group(1) ?? '');
+    final offset = match?.group(2);
+    final start = offset == null ? implicitStart : int.tryParse(offset);
+    if (length == null || length <= 0 || start == null || start < 0) {
+      throw const FormatException('Invalid HLS byte range');
+    }
+    return (start: start, end: start + length - 1);
   }
 
   // ── HTTP ──────────────────────────────────────────────────────────────────
@@ -412,19 +440,41 @@ class HlsDownloader {
   ///
   /// A 4xx is not retried: the segment is gone or forbidden, and asking three
   /// times only makes the failure slower.
-  Future<Uint8List?> _fetchBytes(String url, Map<String, String> headers) async {
+  Future<Uint8List?> _fetchBytes(
+    String url,
+    Map<String, String> headers, {
+    ({int start, int end})? range,
+  }) async {
     for (var attempt = 1; attempt <= _segmentAttempts; attempt++) {
       try {
         final r = await _dio.getUri<List<int>>(
           Uri.parse(url),
           options: Options(
             responseType: ResponseType.bytes,
-            headers: headers,
+            headers: range == null
+                ? headers
+                : {
+                    for (final entry in headers.entries)
+                      if (entry.key.toLowerCase() != 'range')
+                        entry.key: entry.value,
+                    'Range': 'bytes=${range.start}-${range.end}',
+                  },
             validateStatus: (s) => s != null && s < 500,
           ),
         );
-        if (r.statusCode == 200 && r.data != null) {
-          return Uint8List.fromList(r.data!);
+        final data = r.data;
+        if (data != null) {
+          if (range == null && r.statusCode == 200) {
+            return Uint8List.fromList(data);
+          }
+          if (range != null &&
+              r.statusCode == 206 &&
+              data.length == range.end - range.start + 1 &&
+              (r.headers.value('content-range') ?? '').startsWith(
+                'bytes ${range.start}-${range.end}/',
+              )) {
+            return Uint8List.fromList(data);
+          }
         }
         // Answered, but not with the segment. 4xx won't change on a retry.
         if (r.statusCode != null && r.statusCode! >= 400) return null;
@@ -446,6 +496,8 @@ class HlsDownloader {
 
 class _MediaPlaylist {
   final List<String> segments = [];
+  final List<({int start, int end})?> ranges = [];
+  ({int start, int end})? initRange;
   String? keyUrl;
   Uint8List? explicitIv;
   int mediaSequence = 0;
@@ -457,9 +509,8 @@ class _MediaPlaylist {
 
 /// [hlsAesCbcDecrypt] shaped for [compute] — one argument, top-level, so it can
 /// cross an isolate boundary.
-Uint8List _decryptSegment(
-  ({Uint8List data, Uint8List key, Uint8List iv}) m,
-) => hlsAesCbcDecrypt(m.data, m.key, m.iv);
+Uint8List _decryptSegment(({Uint8List data, Uint8List key, Uint8List iv}) m) =>
+    hlsAesCbcDecrypt(m.data, m.key, m.iv);
 
 // ── Crypto helpers (top-level so they're unit-testable) ──────────────────────
 
@@ -730,9 +781,10 @@ MpegTsInspect mpegTsInspect(Uint8List data) {
     final pts = _mpegTsPts(bytes, payload + 9) / 90000.0;
     if (ptsSamples.length < 8) ptsSamples.add(pts);
     final streamId = bytes[payload + 3];
-    final isVideo = (streamId >= 0xE0 && streamId <= 0xEF) ||
-        videoPids.contains(pid);
-    final isAudio = (streamId >= 0xC0 && streamId <= 0xDF) ||
+    final isVideo =
+        (streamId >= 0xE0 && streamId <= 0xEF) || videoPids.contains(pid);
+    final isAudio =
+        (streamId >= 0xC0 && streamId <= 0xDF) ||
         streamId == 0xBD ||
         audioPids.contains(pid);
     if (isVideo) videoPts ??= pts;
@@ -750,7 +802,8 @@ MpegTsInspect mpegTsInspect(Uint8List data) {
 
 double? _mpegTsPcr(Uint8List b, int i) {
   if (i + 6 > b.length) return null;
-  final base = (b[i] << 25) |
+  final base =
+      (b[i] << 25) |
       (b[i + 1] << 17) |
       (b[i + 2] << 9) |
       (b[i + 3] << 1) |
@@ -823,9 +876,7 @@ int? _tsPacketSize(Uint8List bytes) {
   if (bytes.length >= 188 && bytes[0] == 0x47) return 188;
   final limit = bytes.length < 4096 ? bytes.length : 4096;
   for (var i = 0; i + 564 < limit; i++) {
-    if (bytes[i] == 0x47 &&
-        bytes[i + 188] == 0x47 &&
-        bytes[i + 376] == 0x47) {
+    if (bytes[i] == 0x47 && bytes[i + 188] == 0x47 && bytes[i + 376] == 0x47) {
       return 188;
     }
   }
@@ -966,10 +1017,7 @@ String hlsPlaylistTagSummary(String playlist, {int max = 40}) {
   final tags = playlist
       .split('\n')
       .map((l) => l.trim())
-      .where(
-        (l) =>
-            l.startsWith('#') && !l.toUpperCase().startsWith('#EXTINF'),
-      )
+      .where((l) => l.startsWith('#') && !l.toUpperCase().startsWith('#EXTINF'))
       .take(max);
   return tags.join(' | ');
 }
@@ -1031,7 +1079,10 @@ double? hlsLeadingExtinfSkew(
     return s;
   }
 
-  double? uniqueLead({required List<double> hay, required List<double> needle}) {
+  double? uniqueLead({
+    required List<double> hay,
+    required List<double> needle,
+  }) {
     final n = needle.length;
     if (n < 8 || hay.length < n) return null;
     double? found;

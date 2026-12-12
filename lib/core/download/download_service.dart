@@ -98,7 +98,10 @@ void downloadServiceOnStart(ServiceInstance service) async {
 
   Future<void> setNotif(String title, String content) async {
     if (service is AndroidServiceInstance) {
-      await service.setForegroundNotificationInfo(title: title, content: content);
+      await service.setForegroundNotificationInfo(
+        title: title,
+        content: content,
+      );
     }
   }
 
@@ -123,20 +126,27 @@ void downloadServiceOnStart(ServiceInstance service) async {
       final quality = job['quality'] as String? ?? 'best';
       final label = job['label'] as String? ?? 'Episode';
       final showTitle = job['showTitle'] as String? ?? '';
-      final sharedSubDir = job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
+      final sharedSubDir =
+          job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
       final connections = job['connections'] as int?;
 
       await setNotif('Downloading $showTitle', '$label · 0%');
       service.invoke('progress', {'id': id, 'progress': 0.0});
 
       var lastPct = -1;
+      final progressClock = Stopwatch()..start();
+      var lastProgressMs = -500;
       final failReason = await hls.download(
         url: url,
         headers: headers,
         outputPath: outputPath,
         preferredQuality: quality,
         connections: connections,
+        checkpointDirectory: journal.checkpoints(id),
         onProgress: (p) {
+          final now = progressClock.elapsedMilliseconds;
+          if (p < 1 && now - lastProgressMs < 500) return;
+          lastProgressMs = now;
           service.invoke('progress', {'id': id, 'progress': p});
           final pct = (p * 100).floor();
           if (pct != lastPct) {
@@ -150,6 +160,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
       if (canceled.remove(id)) {
         await _writeResult(id, status: 'canceled');
         await journal.remove(id);
+        await journal.clearCheckpoints(id);
         service.invoke('failed', {'id': id, 'canceled': true});
         return;
       }
@@ -174,6 +185,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
         sharedSubDir: sharedSubDir,
       );
       await journal.remove(id);
+      await journal.clearCheckpoints(id);
       service.invoke('done', {
         'id': id,
         'filePath': outputPath,
@@ -185,6 +197,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
       if (canceled.remove(id)) {
         await _writeResult(id, status: 'canceled');
         await journal?.remove(id);
+        await journal?.clearCheckpoints(id);
         service.invoke('failed', {'id': id, 'canceled': true});
       } else {
         await _writeResult(
@@ -233,10 +246,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
     }
   }
 
-  Future<void> queueJob(
-    Map<String, dynamic> job, {
-    required bool persist,
-  }) async {
+  Future<void> queueJob(Map<String, dynamic> job) async {
     final id = job['id'];
     if (id is! String ||
         id.isEmpty ||
@@ -248,7 +258,6 @@ void downloadServiceOnStart(ServiceInstance service) async {
     queuedIds.add(id);
     try {
       final journal = await journalFuture;
-      if (persist) await journal.save(job);
       if (canceled.contains(id)) {
         queuedIds.remove(id);
         await journal.remove(id);
@@ -274,7 +283,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
     try {
       final journal = await journalFuture;
       for (final job in await journal.pending()) {
-        await queueJob(job, persist: false);
+        await queueJob(job);
       }
     } catch (_) {}
   }
@@ -285,7 +294,7 @@ void downloadServiceOnStart(ServiceInstance service) async {
     if (id != null) canceled.remove(id);
     final p = data['parallel'];
     if (p is int) parallelLimit = p;
-    await queueJob(data, persist: true);
+    await queueJob(data);
   });
   service.on('sync').listen((_) => unawaited(restorePendingJobs()));
   // Live setting change: raising the limit mid-batch starts queued episodes
@@ -305,7 +314,9 @@ void downloadServiceOnStart(ServiceInstance service) async {
       queuedIds.remove(id);
       queue.removeWhere((job) => job['id'] == id);
       try {
-        await (await journalFuture).remove(id);
+        final journal = await journalFuture;
+        await journal.remove(id);
+        if (!runningIds.contains(id)) await journal.clearCheckpoints(id);
       } catch (_) {}
     }
   });
@@ -332,7 +343,8 @@ Future<void> _writeResult(
     );
     await dir.create(recursive: true);
     final f = File('${dir.path}/$id.json');
-    await f.writeAsString(
+    final partial = File('${f.path}.tmp');
+    await partial.writeAsString(
       jsonEncode({
         'id': id,
         'status': status,
@@ -342,6 +354,8 @@ Future<void> _writeResult(
         'customUri': customUri,
         'sharedSubDir': sharedSubDir,
       }),
+      flush: true,
     );
+    await partial.rename(f.path);
   } catch (_) {}
 }
