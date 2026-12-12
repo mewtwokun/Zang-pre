@@ -175,6 +175,9 @@ internal class DownloadNotifications(private val context: Context) {
             manager.cancel(previous)
         }
         lastNotificationId = next
+        // Android owns a dismissed foreground notice. Keep running the
+        // service without reposting it on the next progress tick.
+        if (dismissed && previous == next) return
         if (Build.VERSION.SDK_INT >= 24 && !manager.areNotificationsEnabled()) return
         try {
             if (next != null) manager.notify(next, build())
