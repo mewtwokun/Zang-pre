@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../app_mode.dart';
@@ -16,6 +15,7 @@ import '../tracker/tracker_binding_store.dart';
 import '../tracker/tracker_hub.dart';
 import '../tv/tv_focusable.dart';
 import 'global_messenger.dart';
+import 'sized_cached_image.dart';
 
 /// Tracker sync sheet. Reads the user's current entry for one title from the
 /// connected trackers, lets them edit status / score / episode progress in one
@@ -947,7 +947,7 @@ class _TrackerMatchPickerState extends State<_TrackerMatchPicker> {
               height: 60,
               child: r.cover == null
                   ? Container(color: AppColors.surface2)
-                  : CachedNetworkImage(
+                  : SizedCachedImage(
                       imageUrl: r.cover!,
                       fit: BoxFit.cover,
                       placeholder: (_, _) =>

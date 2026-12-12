@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -24,6 +23,7 @@ import '../../core/ui/settings_widgets.dart';
 import '../auth/auth_cubit.dart';
 import '../auth/auth_screens.dart' show requireLogin;
 import 'klipy_gif_picker.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 /// Move [profileId] on or off the main profile's source list. Leaving it gives
 /// the profile a list of its own, which starts empty; going back keeps that list
@@ -781,7 +781,7 @@ class _ViewerProfileEditorScreenState extends State<ViewerProfileEditorScreen> {
                         borderRadius: BorderRadius.circular(18),
                         child: AspectRatio(
                           aspectRatio: 2.7,
-                          child: CachedNetworkImage(
+                          child: SizedCachedImage(
                             imageUrl: _coverUrl!,
                             fit: BoxFit.cover,
                             errorWidget: (_, _, _) =>

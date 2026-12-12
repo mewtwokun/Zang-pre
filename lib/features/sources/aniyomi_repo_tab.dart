@@ -323,6 +323,7 @@ class _AniyomiRepoSectionState extends State<_AniyomiRepoSection> {
   /// [AniyomiManager.checkRepoUpdates] (no download). Reports how many are
   /// available; the accent badge + "Update all" menu item then appear.
   Future<void> _checkForUpdates() async {
+    final l10n = context.l10n;
     final mgr = _manager;
     if (mgr == null) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -335,10 +336,10 @@ class _AniyomiRepoSectionState extends State<_AniyomiRepoSection> {
           SnackBar(
             content: Text(
               list.isEmpty
-                  ? context.l10n.alreadyUpToDate
+                  ? l10n.alreadyUpToDate
                   : list.length == 1
-                  ? context.l10n.oneUpdate
-                  : context.l10n.nUpdates(list.length),
+                  ? l10n.oneUpdate
+                  : l10n.nUpdates(list.length),
             ),
           ),
         );
@@ -373,6 +374,7 @@ class _AniyomiRepoSectionState extends State<_AniyomiRepoSection> {
   /// succeeded — a failed download must keep reporting the source as
   /// outdated rather than silently clearing the badge.
   Future<void> _updateAll() async {
+    final l10n = context.l10n;
     final mgr = _manager;
     if (mgr == null || _updating) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -397,7 +399,7 @@ class _AniyomiRepoSectionState extends State<_AniyomiRepoSection> {
       ..showSnackBar(
         SnackBar(
           content: Text(
-            context.l10n.updatedSourcesCount(done, done == 1 ? '' : 's'),
+            l10n.updatedSourcesCount(done, done == 1 ? '' : 's'),
           ),
         ),
       );
@@ -777,6 +779,7 @@ class _AniyomiExtensionRowState extends State<_AniyomiExtensionRow> {
   }
 
   Future<void> _uninstall() async {
+    final l10n = context.l10n;
     final ok = await AppDialog.confirm(
       context,
       title: context.l10n.uninstallNameQuestion(_entry.name),
@@ -798,13 +801,13 @@ class _AniyomiExtensionRowState extends State<_AniyomiExtensionRow> {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.uninstalledName(_entry.name))),
+          SnackBar(content: Text(l10n.uninstalledName(_entry.name))),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.uninstallFailed('$e'))),
+          SnackBar(content: Text(l10n.uninstallFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);

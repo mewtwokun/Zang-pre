@@ -40,6 +40,17 @@ class _TrailerScreenState extends State<TrailerScreen> {
 
   Future<void> _resolveAndOpen() async {
     final svc = sl<TrailerService>();
+    // YouTube's HLS audio segments are AAC served under a .ts name, which
+    // FFmpeg 7 rejects by extension unless told not to (the bytes are still
+    // checked). Same setting the main player uses.
+    try {
+      await _player.mpv?.setProperty(
+        'demuxer-lavf-o',
+        'extension_picky=0,allowed_extensions=ALL',
+      );
+    } catch (_) {
+      /* an engine without mpv just plays the link as is */
+    }
     // HD path (opt-in): 1080p video + a separate audio stream attached as an
     // external track. Falls through to the light muxed stream if HD extraction
     // or playback setup fails, so the trailer still plays.

@@ -7,6 +7,8 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text.dart';
 import '../../core/tv/tv_focusable.dart';
 import 'streaming_logo_tint.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:watch_app/core/cache/app_image_cache.dart';
 
 /// One service card.
 ///
@@ -204,13 +206,15 @@ class _StreamingServiceCardState extends State<StreamingServiceCard> {
                   // The square logo sits in the middle of the wide card. Its
                   // own background IS the card colour, so the square's edges
                   // are invisible and it reads as one card with a mark on it.
-                  child: Image.network(
-                    logo,
+                  child: CachedNetworkImage(
+                    imageUrl: logo,
+                    cacheManager: AppImageCache.manager,
+                    fadeInDuration: Duration.zero,
                     // Normalised so Apple TV's small wordmark reads the same
                     // size as Netflix's N — see [StreamingTint.contentScale].
                     height: widget.height * (tint?.contentScale ?? 1.0),
                     fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => _fallback(),
+                    errorWidget: (_, _, _) => _fallback(),
                   ),
                 ),
         ),

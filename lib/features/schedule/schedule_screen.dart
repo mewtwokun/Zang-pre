@@ -23,6 +23,8 @@ import '../home/search_screen.dart';
 import 'schedule_cubit.dart';
 import 'schedule_screen_tv.dart';
 import '../../l10n/l10n.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
+import 'package:watch_app/core/cache/app_image_cache.dart';
 
 /// The Schedule tab: a monthly/weekly anime airing calendar + upcoming
 /// movies/TV. Self-contained (creates its own ScheduleCubit) so it can sit
@@ -1075,10 +1077,12 @@ Widget _thumb(String? url, double w, double h) => ClipRRect(
       children: [
         ColoredBox(color: AppColors.surface2),
         if (url != null)
-          Image.network(
-            url,
+          SizedCachedImage(
+            imageUrl: url,
+            cacheManager: AppImageCache.manager,
             fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            fadeInDuration: Duration.zero,
+            errorWidget: (_, _, _) => const SizedBox.shrink(),
           ),
       ],
     ),

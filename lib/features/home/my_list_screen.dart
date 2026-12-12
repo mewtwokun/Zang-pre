@@ -872,6 +872,7 @@ class _MyListViewState extends State<_MyListView> with WidgetsBindingObserver {
   /// reading the same would be indistinguishable), so say so rather than
   /// failing silently.
   Future<void> _createCategory(BuildContext context) async {
+    final l10n = context.l10n;
     final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
@@ -906,8 +907,8 @@ class _MyListViewState extends State<_MyListView> with WidgetsBindingObserver {
     if (made == null) {
       showGlobalSnack(
         name.trim().isEmpty
-            ? context.l10n.giveItAName
-            : context.l10n.youAlreadyHaveThatOne,
+            ? l10n.giveItAName
+            : l10n.youAlreadyHaveThatOne,
       );
       return;
     }
@@ -917,6 +918,7 @@ class _MyListViewState extends State<_MyListView> with WidgetsBindingObserver {
   /// Rename or delete a category (long-press its tab). Deleting keeps every
   /// title — it only drops the label.
   Future<void> _manageCategory(BuildContext context, ListCategory c) async {
+    final l10n = context.l10n;
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: AppColors.surface,
@@ -1000,7 +1002,7 @@ class _MyListViewState extends State<_MyListView> with WidgetsBindingObserver {
     final ok = await sl<CategoryStore>().rename(c.id, name);
     if (!mounted) return;
     if (!ok) {
-      showGlobalSnack(context.l10n.thatNameIsTaken);
+      showGlobalSnack(l10n.thatNameIsTaken);
       return;
     }
     setState(() {});

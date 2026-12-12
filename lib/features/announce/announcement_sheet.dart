@@ -10,6 +10,8 @@ import '../../core/theme/app_text.dart';
 import '../../core/tv/tv_alert_dialog.dart' show TvFocusClaim;
 import '../../core/tv/tv_list_focusable.dart';
 import '../../l10n/l10n.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
+import 'package:watch_app/core/cache/app_image_cache.dart';
 
 /// Fetch the announcements feed and, if something new arrived, pop the newest
 /// one as a bottom sheet over the running UI. [context] must be a live widget
@@ -150,10 +152,12 @@ class _AnnouncementSheetState extends State<_AnnouncementSheet> {
                         const SizedBox(height: 16),
                         ClipRRect(
                           borderRadius: BorderRadius.circular(12),
-                          child: Image.network(
-                            a.imageUrl!,
+                          child: SizedCachedImage(
+                            imageUrl: a.imageUrl!,
+                            cacheManager: AppImageCache.manager,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                            fadeInDuration: Duration.zero,
+                            errorWidget: (_, _, _) => const SizedBox.shrink(),
                           ),
                         ),
                       ],

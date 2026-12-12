@@ -1,6 +1,5 @@
 import 'dart:ui';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/cache/app_image_cache.dart';
@@ -19,6 +18,7 @@ import '../../l10n/l10n.dart';
 import '../detail/detail_screen.dart';
 import '../player/episode_player_route.dart';
 import '../player/player_screen.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 /// A grouped series: its members in hand order, each still a normal title
 /// you can open on its own Detail screen. Rename, reorder, remove a member,
@@ -221,7 +221,7 @@ class _SeriesScreenState extends State<SeriesScreen>
                               borderRadius: BorderRadius.circular(10),
                               child: hero?.cover == null
                                   ? ColoredBox(color: AppColors.surface2)
-                                  : CachedNetworkImage(
+                                  : SizedCachedImage(
                                       imageUrl: hero!.cover!,
                                       cacheManager: AppImageCache.manager,
                                       httpHeaders: hero.coverHeaders,
@@ -457,7 +457,7 @@ class _Backdrop extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         if (cover?.cover != null)
-          CachedNetworkImage(
+          SizedCachedImage(
             imageUrl: cover!.cover!,
             cacheManager: AppImageCache.manager,
             httpHeaders: cover!.coverHeaders,
@@ -567,7 +567,7 @@ class _CoverPickerSheet extends StatelessWidget {
                         height: 36 / 0.7,
                         child: m.cover == null
                             ? Container(color: AppColors.surface2)
-                            : CachedNetworkImage(
+                            : SizedCachedImage(
                                 imageUrl: m.cover!,
                                 cacheManager: AppImageCache.manager,
                                 httpHeaders: m.coverHeaders,
@@ -649,7 +649,7 @@ class _MemberRow extends StatelessWidget {
                       height: 64 / 0.7,
                       child: item?.cover == null
                           ? Container(color: AppColors.surface)
-                          : CachedNetworkImage(
+                          : SizedCachedImage(
                               imageUrl: item!.cover!,
                               cacheManager: AppImageCache.manager,
                               httpHeaders: item!.coverHeaders,
@@ -907,7 +907,7 @@ class _EpisodeRow extends StatelessWidget {
                           height: 112 * 9 / 16,
                           child: thumb == null
                               ? Container(color: AppColors.surface)
-                              : CachedNetworkImage(
+                              : SizedCachedImage(
                                   imageUrl: thumb,
                                   cacheManager: AppImageCache.manager,
                                   httpHeaders: headers,

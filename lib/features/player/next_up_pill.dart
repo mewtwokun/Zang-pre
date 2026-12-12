@@ -1,8 +1,8 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import 'next_up_helpers.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 /// The Up Next pill for the mpv player: thumbnail, "UP NEXT · 6s", the next
 /// episode's name, a play-now button, a dismiss button and a shrinking line.
@@ -63,7 +63,7 @@ class NextUpPill extends StatelessWidget {
                         height: 36,
                         child: thumbUrl.isEmpty
                             ? ColoredBox(color: c.surfaceContainerHighest)
-                            : CachedNetworkImage(
+                            : SizedCachedImage(
                                 imageUrl: thumbUrl,
                                 httpHeaders: thumbHeaders,
                                 fit: BoxFit.cover,

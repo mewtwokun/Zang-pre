@@ -11,6 +11,8 @@ import '../../core/theme/app_text.dart';
 import '../../l10n/l10n.dart';
 import '../../core/ui/app_dialog.dart';
 import '../../core/ui/settings_widgets.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
+import 'package:watch_app/core/cache/app_image_cache.dart';
 
 /// Connect Discord (OAuth in the external browser — no token scraping) and
 /// toggle Rich Presence. Presence shows what you're watching/browsing on your
@@ -109,12 +111,14 @@ class _DiscordSettingsScreenState extends State<DiscordSettingsScreen> {
                               borderRadius: BorderRadius.circular(
                                 useMobileSettings ? 12 : 21,
                               ),
-                              child: Image.network(
-                                _rpc.avatarUrl,
+                              child: SizedCachedImage(
+                                imageUrl: _rpc.avatarUrl,
+                                cacheManager: AppImageCache.manager,
                                 width: useMobileSettings ? 40 : 42,
                                 height: useMobileSettings ? 40 : 42,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, error, stackTrace) =>
+                                fadeInDuration: Duration.zero,
+                                errorWidget: (_, error, stackTrace) =>
                                     SizedBox(
                                       width: useMobileSettings ? 40 : 42,
                                       height: useMobileSettings ? 40 : 42,
@@ -428,14 +432,15 @@ class _DiscordSettingsScreenState extends State<DiscordSettingsScreen> {
                           children: [
                             ClipRRect(
                               borderRadius: BorderRadius.circular(10),
-                              child: Image.network(
-                                'https://images.metahub.space/poster/small/tt14986406/img',
+                              child: SizedCachedImage(
+                                imageUrl:
+                                    'https://images.metahub.space/poster/small/tt14986406/img',
+                                cacheManager: AppImageCache.manager,
                                 width: 80,
                                 height: 80,
                                 fit: BoxFit.cover,
-                                cacheWidth: 240,
-                                excludeFromSemantics: true,
-                                errorBuilder: (_, error, stackTrace) =>
+                                fadeInDuration: Duration.zero,
+                                errorWidget: (_, error, stackTrace) =>
                                     Container(
                                       width: 80,
                                       height: 80,

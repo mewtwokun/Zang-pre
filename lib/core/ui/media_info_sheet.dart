@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../app_mode.dart';
@@ -7,6 +6,7 @@ import '../models/media_detail.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_text.dart';
 import '../tv/tv_focusable.dart';
+import 'sized_cached_image.dart';
 
 /// Netflix-style "more info" card shown on long-press of any row item.
 ///
@@ -152,7 +152,7 @@ class _MediaInfoSheetState extends State<_MediaInfoSheet> {
         fit: StackFit.expand,
         children: [
           if (_hasCover)
-            CachedNetworkImage(
+            SizedCachedImage(
               imageUrl: widget.cover!,
               httpHeaders: widget.headers,
               fit: BoxFit.cover,

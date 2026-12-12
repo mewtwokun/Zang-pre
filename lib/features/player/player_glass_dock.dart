@@ -389,10 +389,18 @@ class _GlassDockState extends State<_GlassDock>
     Widget artwork = fallback;
     if (logo != null) {
       if (logoHeaders == null || logoHeaders.isEmpty) {
-        artwork = Image.network(logo, height: logoHeight, width: 180, fit: BoxFit.contain,
-          alignment: AlignmentDirectional.centerStart,
-          errorBuilder: (_, _, _) => fallback,
-          loadingBuilder: (_, child, progress) => progress == null ? child : fallback,
+        artwork = CachedNetworkImage(
+          imageUrl: logo,
+          cacheManager: AppImageCache.manager,
+          height: logoHeight,
+          width: 180,
+          fit: BoxFit.contain,
+          alignment: AlignmentDirectional.centerStart.resolve(
+            Directionality.of(context),
+          ),
+          fadeInDuration: Duration.zero,
+          errorWidget: (_, _, _) => fallback,
+          placeholder: (_, _) => fallback,
         );
       } else {
         if (_requestedLogo != logo) {

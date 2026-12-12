@@ -152,6 +152,7 @@ import '../trailer/trailer_screen.dart';
 import 'cubit/detail_cubit.dart';
 import 'wrong_title_sheet.dart';
 import '../../l10n/l10n.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 part 'detail_hero.dart';
 part 'detail_native_trailer.dart';

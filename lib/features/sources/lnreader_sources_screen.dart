@@ -890,6 +890,7 @@ class _LnReaderSourceRowState extends State<_LnReaderSourceRow> {
   bool _busy = false;
 
   Future<void> _install() async {
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
@@ -902,13 +903,13 @@ class _LnReaderSourceRowState extends State<_LnReaderSourceRow> {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.installedName(widget.meta.name))),
+          SnackBar(content: Text(l10n.installedName(widget.meta.name))),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.installFailed('$e'))),
+          SnackBar(content: Text(l10n.installFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -924,6 +925,7 @@ class _LnReaderSourceRowState extends State<_LnReaderSourceRow> {
   // than Mihon/Aniyomi and doesn't ask for one. Add if novel-source
   // uninstalls turn out to be a common misfire.
   Future<void> _remove() async {
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
@@ -932,13 +934,13 @@ class _LnReaderSourceRowState extends State<_LnReaderSourceRow> {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.removedName(widget.meta.name))),
+          SnackBar(content: Text(l10n.removedName(widget.meta.name))),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.removeFailed('$e'))),
+          SnackBar(content: Text(l10n.removeFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);
