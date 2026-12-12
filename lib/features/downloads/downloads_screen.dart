@@ -123,8 +123,9 @@ class _DownloadsScreenState extends State<DownloadsScreen>
                         padding: EdgeInsets.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      tooltip: MaterialLocalizations.of(context)
-                          .backButtonTooltip,
+                      tooltip: MaterialLocalizations.of(
+                        context,
+                      ).backButtonTooltip,
                       icon: const Icon(
                         Icons.arrow_back_ios_new_rounded,
                         size: 18,

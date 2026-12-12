@@ -60,6 +60,7 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         let output: String
         let fragmented: Bool
         let connections: Int
+        let subtitleRecords: String?
     }
 
     static let shared = HlsTransfer()
@@ -279,9 +280,13 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         try files.replaceItemAtIfPresent(output, with: partial)
         let marker = marker(plan.id)
         try files.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let record: [String: Any] = [
+        var record: [String: Any] = [
             "id": plan.id, "status": "done", "filePath": output.path, "needsFinalize": false,
         ]
+        if let subtitles = plan.subtitleRecords,
+           let records = try? JSONSerialization.jsonObject(with: Data(subtitles.utf8)) {
+            record["subtitles"] = records
+        }
         try JSONSerialization.data(withJSONObject: record).write(to: marker, options: .atomic)
     }
 

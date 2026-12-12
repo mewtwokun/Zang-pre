@@ -179,9 +179,9 @@ Future<bool> _verifyLaunchAuthConnection() async {
 int _imageCacheBudgetMb() {
   if (!Platform.isAndroid) return 80;
   try {
-    final line = File('/proc/meminfo')
-        .readAsLinesSync()
-        .firstWhere((l) => l.startsWith('MemTotal:'));
+    final line = File(
+      '/proc/meminfo',
+    ).readAsLinesSync().firstWhere((l) => l.startsWith('MemTotal:'));
     final kb = int.parse(RegExp(r'\d+').firstMatch(line)!.group(0)!);
     return (kb / 1024 * 0.02).round().clamp(80, 200);
   } catch (_) {
@@ -343,8 +343,9 @@ Future<void> main() async {
       // cache.
       try {
         await initHiveForApp();
-        await openBoxSafely(SplashStyle.boxName)
-            .timeout(const Duration(seconds: 2));
+        await openBoxSafely(
+          SplashStyle.boxName,
+        ).timeout(const Duration(seconds: 2));
       } catch (e, st) {
         AppLogger.instance.logError(e, st);
       }

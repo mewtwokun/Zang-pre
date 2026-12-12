@@ -11,8 +11,11 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/video_source.dart';
 import '../platform/apple_tv.dart';
 import 'download_prefs.dart';
+import 'download_record.dart';
+import 'download_subtitles.dart';
 import 'hls_download_journal.dart';
 import 'hls_downloader.dart';
 import 'video_destination.dart';
@@ -32,6 +35,9 @@ class DownloadService {
   static const _android = MethodChannel('zangetsu/hls_service');
   static const _worker = MethodChannel('zangetsu/hls_worker');
   static const _iosHls = MethodChannel('zangetsu/ios_hls');
+  static Directory? _workerDocuments;
+  static Future<Directory> _documents() async =>
+      _workerDocuments ?? await getApplicationDocumentsDirectory();
   final _events = StreamController<Map<Object?, Object?>>.broadcast();
 
   Stream<Map<String, dynamic>?> on(String method) => Platform.isAndroid
@@ -109,18 +115,18 @@ class DownloadService {
 
   /// Directory where the background isolate drops completion markers.
   static Future<Directory> resultsDir() async {
-    final docs = await getApplicationDocumentsDirectory();
+    final docs = await DownloadService._documents();
     return Directory('${docs.path}/$sharedDir/$resultsDirName');
   }
 
   static Future<DownloadJournal> directJournal() async {
-    final docs = await getApplicationDocumentsDirectory();
+    final docs = await DownloadService._documents();
     return DownloadJournal(Directory('${docs.path}/$sharedDir/.direct-jobs'));
   }
 
   /// Private job journal shared by the UI isolate and the background service.
   static Future<HlsDownloadJournal> jobJournal() async {
-    final docs = await getApplicationDocumentsDirectory();
+    final docs = await DownloadService._documents();
     return HlsDownloadJournal(Directory('${docs.path}/$sharedDir/.jobs'));
   }
 }
@@ -148,8 +154,9 @@ Map<String, dynamic>? _eventData(Map<Object?, Object?> event) {
 }
 
 @pragma('vm:entry-point')
-void androidHlsWorker() {
+void androidHlsWorker(List<String> arguments) {
   WidgetsFlutterBinding.ensureInitialized();
+  DownloadService._workerDocuments = Directory(arguments.single);
   final commands = StreamController<Map<Object?, Object?>>.broadcast();
   DownloadService._worker.setMethodCallHandler((call) async {
     if (call.method == 'command') {
@@ -246,6 +253,28 @@ Future<void> _runDownloadWorker({
       final sharedSubDir =
           job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
       final connections = job['connections'] as int?;
+      final subtitleStem = job['subtitleStem'] as String?;
+      Future<List<OfflineSubtitle>> saveSubtitles() async {
+        if (subtitleStem == null || shouldStop()) return const [];
+        try {
+          return await downloadSubtitles(
+            dio: dio,
+            directory: Directory('${File(outputPath).parent.path}/subs'),
+            fileStem: subtitleStem,
+            url: url,
+            headers: headers,
+            subtitles: [
+              for (final raw
+                  in (job['subtitles'] as List? ?? []).whereType<Map>())
+                Subtitle.fromJson(Map<String, dynamic>.from(raw)),
+            ],
+            fromHls: true,
+            canceled: shouldStop,
+          );
+        } catch (_) {
+          return const [];
+        }
+      }
 
       await notify('Downloading $showTitle', '$label · 0%');
       emit('progress', {'id': id, 'progress': 0.0});
@@ -255,6 +284,7 @@ Future<void> _runDownloadWorker({
           job['keepPrivate'] is bool &&
           job['customUri'] == null;
       var nativeIosCompleted = useNativeIos && await _attachIosTransfer(id);
+      Future<List<OfflineSubtitle>>? subtitles;
       var lastPct = -1;
       final progressClock = Stopwatch()..start();
       var lastProgressMs = -500;
@@ -278,6 +308,8 @@ Future<void> _runDownloadWorker({
           checkpointDirectory: journal.checkpoints(id),
           nativeTransfer: useNativeIos
               ? (urls, fragmented) async {
+                  final offline = await (subtitles ??= saveSubtitles());
+                  if (shouldStop()) return false;
                   nativeIosCompleted = await _transferIos(
                     id: id,
                     urls: urls,
@@ -285,6 +317,7 @@ Future<void> _runDownloadWorker({
                     output: outputPath,
                     connections: connections ?? 4,
                     fragmented: fragmented,
+                    subtitleRecords: offline.map((sub) => sub.toMap()).toList(),
                   );
                   return nativeIosCompleted;
                 }
@@ -329,6 +362,22 @@ Future<void> _runDownloadWorker({
         return;
       }
 
+      if (nativeIosCompleted) {
+        final marker = File(
+          '${(await DownloadService.resultsDir()).path}/$id.json',
+        );
+        if (await marker.exists()) {
+          final result = jsonDecode(await marker.readAsString()) as Map;
+          await journal.remove(id);
+          await journal.clearCheckpoints(id);
+          emit('done', Map<String, dynamic>.from(result));
+        }
+        return;
+      }
+
+      final savedSubtitles = await (subtitles ??= saveSubtitles());
+      final subtitleRecords = savedSubtitles.map((s) => s.toMap()).toList();
+      if (shouldStop() || await journal.job(id) == null) return;
       final customUri = job['customUri'] as String?;
       var path = outputPath;
       final nativeFinalization =
@@ -349,7 +398,8 @@ Future<void> _runDownloadWorker({
         id,
         status: 'done',
         filePath: path,
-        needsFinalize: !nativeFinalization && !nativeIosCompleted,
+        needsFinalize: !nativeFinalization,
+        subtitles: subtitleRecords,
         customUri: customUri,
         sharedSubDir: sharedSubDir,
       );
@@ -365,7 +415,8 @@ Future<void> _runDownloadWorker({
       emit('done', {
         'id': id,
         'filePath': path,
-        'needsFinalize': !nativeFinalization && !nativeIosCompleted,
+        'needsFinalize': !nativeFinalization,
+        'subtitles': subtitleRecords,
         'customUri': customUri,
         'sharedSubDir': sharedSubDir,
       });
@@ -522,9 +573,10 @@ Future<void> _writeResult(
   bool needsFinalize = false,
   String? customUri,
   String? sharedSubDir,
+  List<Map<String, dynamic>> subtitles = const [],
 }) async {
   try {
-    final docs = await getApplicationDocumentsDirectory();
+    final docs = await DownloadService._documents();
     final dir = Directory(
       '${docs.path}/${DownloadService.sharedDir}/${DownloadService.resultsDirName}',
     );
@@ -540,6 +592,7 @@ Future<void> _writeResult(
         'needsFinalize': needsFinalize,
         'customUri': customUri,
         'sharedSubDir': sharedSubDir,
+        'subtitles': subtitles,
       }),
       flush: true,
     );
@@ -659,8 +712,9 @@ Future<bool> _transferIos({
   required String output,
   required int connections,
   required bool fragmented,
+  required List<Map<String, dynamic>> subtitleRecords,
 }) async {
-  final docs = await getApplicationDocumentsDirectory();
+  final docs = await DownloadService._documents();
   if (!output.startsWith('${docs.path}/')) return false;
   final identity = sha256.convert(
     utf8.encode(jsonEncode([urls, headers, fragmented])),
@@ -677,6 +731,7 @@ Future<bool> _transferIos({
           'output': output.substring(docs.path.length + 1),
           'connections': connections,
           'fragmented': fragmented,
+          'subtitleRecords': jsonEncode(subtitleRecords),
         }) ??
         false;
   } on PlatformException {

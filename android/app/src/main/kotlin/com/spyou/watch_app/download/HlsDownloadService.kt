@@ -22,7 +22,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugins.pathprovider.PathProviderPlugin
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -75,7 +74,6 @@ class HlsDownloadService : Service() {
             loader.startInitialization(applicationContext)
             loader.ensureInitializationComplete(applicationContext, null)
             val flutterEngine = FlutterEngine(applicationContext, null, false)
-            flutterEngine.plugins.add(PathProviderPlugin())
             engine = flutterEngine
             worker = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WORKER).apply {
                 setMethodCallHandler { call, result ->
@@ -139,10 +137,11 @@ class HlsDownloadService : Service() {
                                 connectivity.registerDefaultNetworkCallback(connectivityCallback)
                                 observingNetwork = true
                             }
-                            result.success(isOnline())
+                            result.success(Build.VERSION.SDK_INT < 24 || isOnline())
                         }
                         "stop" -> {
                             result.success(null)
+                            if (active === this@HlsDownloadService) active = null
                             stopSelf()
                         }
                         else -> result.notImplemented()
@@ -155,6 +154,7 @@ class HlsDownloadService : Service() {
                     "package:watch_app/core/download/download_service.dart",
                     "androidHlsWorker",
                 ),
+                listOf(getDir("flutter", Context.MODE_PRIVATE).absolutePath),
             )
             return START_STICKY
         } catch (e: Exception) {
@@ -268,7 +268,15 @@ class HlsDownloadService : Service() {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 published = resolver.update(uri, values, null, null) == 1
-                return if (published) uri.toString() else null
+                if (!published) return null
+                val pathOnDisk = try {
+                    resolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                return pathOnDisk ?: uri.toString()
             } catch (e: Exception) {
                 Log.w(TAG, "Public storage publication failed (${e.javaClass.simpleName})")
                 return null
