@@ -20,6 +20,7 @@ class DownloadNotificationsTest {
 
     @Test fun `legacy notification renders progress and redacts lock screen title`() {
         val notifications = DownloadNotifications(context)
+        assertTrue(notifications.enabled)
         notifications.foreground(DownloadNotifications.HLS)
         notifications.event("hls", "progress", mapOf(
             "id" to "episode_1", "title" to "Fixture show", "subtitle" to "S01 E03 · 1080p",

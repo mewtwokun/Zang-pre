@@ -87,7 +87,7 @@ class _DownloadSettingsScreenState extends State<DownloadSettingsScreen> {
             SwitchListTile(
               title: const Text('Live download updates'),
               subtitle: const Text(
-                'Show actively monitored download progress on supported Android system surfaces.',
+                'Show active download progress on supported Android system surfaces.',
               ),
               value: _liveEnabled,
               onChanged: (value) async {

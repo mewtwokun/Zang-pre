@@ -41,17 +41,15 @@ internal class DownloadNotifications(private val context: Context) {
     private var updateScheduled = false
     private var lastUpdate = -1000L
     private var foregroundIds = linkedSetOf<Int>()
-    private var monitored: String? = null
     private var dismissed = false
     private var lastNotificationId: Int? = null
     private var openRequested = false
     var torrentControl: ((String, String) -> Unit)? = null
 
     var enabled: Boolean
-        get() = preferences.getBoolean("promote", false)
+        get() = preferences.getBoolean("promote", true)
         set(value) {
             preferences.edit().putBoolean("promote", value).apply()
-            if (!value) monitored = null
             publish()
         }
 
@@ -90,7 +88,6 @@ internal class DownloadNotifications(private val context: Context) {
             transfers.values.removeAll {
                 it.engine == "hls" && it.state !in setOf("paused", "failed")
             }
-            if (transfers[monitored]?.state != "downloading") monitored = null
         }
         handler.post(mainUpdate)
     }
@@ -102,7 +99,6 @@ internal class DownloadNotifications(private val context: Context) {
         var keyChanged = false
         if (event in setOf("done", "canceled") || data["canceled"] == true) {
             keyChanged = transfers.remove(id) != null
-            if (monitored == id) monitored = null
         } else {
             val state = if (event == "progress") "downloading" else event
             val speed = (data["speed"] as? Number)?.toDouble()?.takeIf { it > 0 && it.isFinite() }
@@ -121,7 +117,6 @@ internal class DownloadNotifications(private val context: Context) {
                 speed = if (speed == null) null else (old.speed?.let { 0.7 * it + 0.3 * speed } ?: speed),
                 samples = if (speed == null) 0 else (old.samples + 1).coerceAtMost(3),
             )
-            if (state != "downloading" && monitored == id) monitored = null
         }
         val delay = 1000L - (SystemClock.elapsedRealtime() - lastUpdate)
         if (keyChanged || delay <= 0) {
@@ -135,7 +130,6 @@ internal class DownloadNotifications(private val context: Context) {
     fun action(command: String, id: String?) {
         if (command == "dismiss") {
             dismissed = true
-            monitored = null
             return
         }
         val validId = id?.takeIf(::validId) ?: return
@@ -149,11 +143,6 @@ internal class DownloadNotifications(private val context: Context) {
             return
         }
         when (command) {
-            "pin" -> if (enabled && transfer.state == "downloading") {
-                monitored = id
-                dismissed = false
-            }
-            "unpin" -> monitored = null
             "pause", "resume", "cancel", "retry" -> {
                 if (command !in availableControls(transfer)) return
                 if (transfer.engine == "hls") HlsDownloadService.control(context, command, transfer.id)
@@ -193,7 +182,7 @@ internal class DownloadNotifications(private val context: Context) {
         val active = transfers.values.filter { it.state != "paused" && it.state != "failed" }
         val available = if (quietService) emptyList() else
             active.ifEmpty { transfers.values.toList().takeLast(1) }
-        val selected = available.firstOrNull { it.id == monitored } ?: available.singleOrNull()
+        val selected = available.singleOrNull()
         val running = available.count { it.state == "downloading" || it.state == "finalizing" }
         val queued = available.count { it.state == "queued" }
         val title = when {
@@ -226,11 +215,6 @@ internal class DownloadNotifications(private val context: Context) {
                 actions += command.replaceFirstChar { it.uppercase() } to actionIntent(command, selected.id)
             }
         }
-        if (selected != null && state == "downloading" && enabled && canPromote()) {
-            val pinned = monitored == selected.id
-            actions += (if (pinned) "Unpin Live Update" else "Track live") to
-                actionIntent(if (pinned) "unpin" else "pin", selected.id)
-        }
         actions += "Downloads" to open
         if (Build.VERSION.SDK_INT >= 36) {
             val builder = Notification.Builder(context, CHANNEL)
@@ -251,11 +235,15 @@ internal class DownloadNotifications(private val context: Context) {
             for ((label, action) in actions) {
                 builder.addAction(Notification.Action.Builder(null, label, action).build())
             }
-            val requested = enabled && !dismissed && selected?.id != null &&
-                selected.id == monitored && state == "downloading" && canPromote()
+            val activelyDownloading = available.count { it.state == "downloading" }
+            val requested = enabled && !dismissed && activelyDownloading > 0 && canPromote()
             if (requested) {
                 builder.addExtras(Bundle().apply { putBoolean(PROMOTION_EXTRA, true) })
-                percent?.let { builder.setShortCriticalText("$it%") }
+                if (percent != null) {
+                    builder.setShortCriticalText("$percent%")
+                } else if (available.size > 1) {
+                    builder.setShortCriticalText("$activelyDownloading dl")
+                }
             }
             val notification = builder.build()
             if (!requested || notification.hasPromotableCharacteristics()) return notification
