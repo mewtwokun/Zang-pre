@@ -1,8 +1,5 @@
 package com.spyou.watch_app.download
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
@@ -17,7 +14,6 @@ import android.os.IBinder
 import android.provider.MediaStore
 import android.util.AtomicFile
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
@@ -32,6 +28,13 @@ import java.util.concurrent.Executors
 /** Hosts the HLS worker in a Flutter engine owned by Android's service. */
 class HlsDownloadService : Service() {
     private var engine: FlutterEngine? = null
+    private val commands = ArrayDeque<Map<String, Any>>()
+    private var ready = false
+    private val notifications by lazy { DownloadNotifications.from(this) }
+
+    private fun command(value: Map<String, Any>) {
+        if (ready) worker?.invokeMethod("command", value) else commands.add(value)
+    }
     private var worker: MethodChannel? = null
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private var observingNetwork = false
@@ -60,18 +63,18 @@ class HlsDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.getStringExtra("control")
+        val id = intent?.getStringExtra("id")
+        if (action != null && id != null && DownloadNotifications.validId(id)) {
+            command(mapOf("method" to "nativeControl", "data" to mapOf("command" to action, "id" to id)))
+        }
         if (engine != null) return START_STICKY
         try {
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                notificationManager.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "Video downloads", NotificationManager.IMPORTANCE_LOW),
-                )
-            }
+            val notification = notifications.foreground(DownloadNotifications.HLS)
             if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                startForeground(DownloadNotifications.HLS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
-                startForeground(NOTIFICATION_ID, notification())
+                startForeground(DownloadNotifications.HLS, notification)
             }
             active = this
             val loader = FlutterInjector.instance().flutterLoader()
@@ -83,18 +86,16 @@ class HlsDownloadService : Service() {
                 setMethodCallHandler { call, result ->
                     when (call.method) {
                         "event" -> {
+                            val event = call.arguments as? Map<*, *>
+                            val method = event?.get("method") as? String
+                            val data = event?.get("data") as? Map<*, *>
+                            if (method != null && data != null) notifications.event("hls", method, data)
                             ui?.invokeMethod("event", call.arguments)
                             result.success(null)
                         }
-                        "notification" -> {
-                            try {
-                                notificationManager.notify(
-                                    NOTIFICATION_ID,
-                                    notification(call.argument("title"), call.argument("content")),
-                                )
-                            } catch (_: SecurityException) {
-                                // Android can run the FGS when notifications are denied.
-                            }
+                        "ready" -> {
+                            ready = true
+                            while (commands.isNotEmpty()) command(commands.removeFirst())
                             result.success(null)
                         }
                         "remux" -> {
@@ -188,33 +189,30 @@ class HlsDownloadService : Service() {
         engine?.destroy()
         engine = null
         files.shutdownNow()
+        notifications.foregroundStopped(DownloadNotifications.HLS)
         super.onDestroy()
     }
 
-    private fun notification(title: String? = null, content: String? = null) =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setContentTitle(title ?: "Zangetsu")
-            .setContentText(content ?: "Preparing downloads…")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setOnlyAlertOnce(true)
-            .setOngoing(true)
-            .apply {
-                packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
-                    setContentIntent(PendingIntent.getActivity(
-                        this@HlsDownloadService, 0, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                    ))
-                }
-            }
-            .build()
-
     companion object {
         private const val TAG = "download.android"
-        private const val CHANNEL = "zangetsu_downloads"
-        private const val NOTIFICATION_ID = 4202
         private const val WORKER = "zangetsu/hls_worker"
         private var active: HlsDownloadService? = null
         private var ui: MethodChannel? = null
+
+        internal fun control(context: Context, action: String, id: String) {
+            if (!DownloadNotifications.validId(id) || action !in setOf("pause", "resume", "cancel", "retry")) return
+            val service = active
+            if (service != null) {
+                service.command(mapOf("method" to "nativeControl", "data" to mapOf("command" to action, "id" to id)))
+            } else {
+                try {
+                    ContextCompat.startForegroundService(context, Intent(context, HlsDownloadService::class.java)
+                        .putExtra("control", action).putExtra("id", id))
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not dispatch download action (${e.javaClass.simpleName})")
+                }
+            }
+        }
 
         fun attach(context: Context, messenger: BinaryMessenger): MethodChannel {
             val app = context.applicationContext
@@ -223,6 +221,23 @@ class HlsDownloadService : Service() {
                 setMethodCallHandler { call, result ->
                     when (call.method) {
                         "running" -> result.success(active != null)
+                        "liveUpdates" -> result.success(mapOf(
+                            "supported" to (Build.VERSION.SDK_INT >= 36),
+                            "enabled" to DownloadNotifications.from(app).enabled,
+                        ))
+                        "setLiveUpdates" -> {
+                            DownloadNotifications.from(app).enabled = call.arguments == true
+                            result.success(null)
+                        }
+                        "promotionSettings" -> result.success(DownloadNotifications.from(app).promotionSettings())
+                        "consumeOpen" -> result.success(DownloadNotifications.from(app).consumeOpen())
+                        "observe" -> {
+                            val data = call.arguments as? Map<*, *>
+                            val status = data?.get("status") as? String
+                            if (data != null && status != null) DownloadNotifications.from(app).event("direct", status, data)
+                            result.success(null)
+                        }
+
                         "start" -> try {
                             ContextCompat.startForegroundService(app, Intent(app, HlsDownloadService::class.java))
                             result.success(true)

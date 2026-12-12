@@ -90,6 +90,13 @@ class TorrentDownloadEngine(
         id: String, status: String, progress: Double = 0.0, peers: Int = 0,
         downSpeed: Long = 0, filePath: String? = null, error: String? = null,
     ) = main.post {
+        val displayState = when (status) {
+            "copying" -> "finalizing"
+            else -> status
+        }
+        com.spyou.watch_app.download.DownloadNotifications.from(context).event(
+            "torrent", displayState, mapOf("id" to id, "progress" to progress, "speed" to downSpeed),
+        )
         eventSink?.success(
             mapOf(
                 "id" to id, "status" to status, "progress" to progress,

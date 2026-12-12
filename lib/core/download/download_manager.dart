@@ -117,6 +117,7 @@ class DownloadManager extends ChangeNotifier {
   Future<void>? _directRecovery;
   Future<void>? _hlsRecovery;
   final _directFinalizing = <String>{};
+  final _directNotificationAt = <String, int>{};
 
   Future<void> _restoreDirectDownloads() =>
       _directRecovery ??= _recoverDirect();
@@ -225,6 +226,9 @@ class DownloadManager extends ChangeNotifier {
       complete: const TaskNotification('Downloaded', '{filename}'),
       error: const TaskNotification('Download failed', '{filename}'),
       progressBar: true,
+      groupNotificationId: Platform.isAndroid
+          ? 'zangetsu-direct-downloads'
+          : '',
     );
     _sub = dl.updates.listen(_onUpdate);
     // Route MP4 downloads through the concurrency-limited queue.
@@ -321,6 +325,9 @@ class DownloadManager extends ChangeNotifier {
         notifyListeners();
       });
       for (final status in [
+        DownloadStatus.queued,
+        DownloadStatus.paused,
+        DownloadStatus.canceled,
         DownloadStatus.downloading,
         DownloadStatus.finalizing,
         DownloadStatus.waitingForNetwork,
@@ -331,7 +338,9 @@ class DownloadManager extends ChangeNotifier {
           if (rec == null ||
               _isCanceled(rec.id) ||
               rec.status == DownloadStatus.done ||
-              rec.status == DownloadStatus.paused)
+              (rec.status == DownloadStatus.paused &&
+                  status != DownloadStatus.queued &&
+                  status != DownloadStatus.canceled))
             return;
           _put(rec.copyWith(status: status));
           notifyListeners();
@@ -478,6 +487,8 @@ class DownloadManager extends ChangeNotifier {
                 if (finalized != null) path = finalized;
               }
               await _markDone(rec, path);
+            } else if (status == 'canceled') {
+              _put(rec.copyWith(status: DownloadStatus.canceled, progress: 0));
             } else if (status == 'failed') {
               final err = m['error'] as String? ?? 'Download failed';
               AppLogger.instance.log(
@@ -512,13 +523,13 @@ class DownloadManager extends ChangeNotifier {
         if (rec == null ||
             rec.isTorrent ||
             rec.status == DownloadStatus.done ||
-            rec.status == DownloadStatus.failed ||
             rec.status == DownloadStatus.canceled ||
             rec.status == DownloadStatus.unsupported) {
           if (id != null) await journal.remove(id);
           continue;
         }
-        if (job['paused'] != true) hasPendingJobs = true;
+        if (job['paused'] != true && job['failed'] != true)
+          hasPendingJobs = true;
       }
       if (!hasPendingJobs) return;
 
@@ -988,6 +999,7 @@ class DownloadManager extends ChangeNotifier {
         // Preserve the destination selected when this job was queued.
         'customUri': _downloadPrefs.locationUri,
         'keepPrivate': _downloadPrefs.keepPrivate,
+        'notificationSubtitle': _notificationSubtitle(rec),
         'subtitles': [for (final sub in source.subtitles) sub.toJson()],
         'subtitleStem': '${safeShow}_E${rec.episodeNumber?.toInt() ?? ''}',
         // How many episodes run at once + segment connections per download.
@@ -1797,6 +1809,16 @@ class DownloadManager extends ChangeNotifier {
 
   // ── Update stream ──────────────────────────────────────────────────────────
 
+  String _notificationSubtitle(DownloadRecord record) => [
+    [
+      if (record.episodeSeason case final season?)
+        'S${season.toString().padLeft(2, '0')}',
+      if (record.episodeNumber case final episode?)
+        'E${episode.toInt().toString().padLeft(2, '0')}',
+    ].join(' '),
+    record.quality,
+  ].where((part) => part.isNotEmpty).join(' · ');
+
   Future<void> _onUpdate(TaskUpdate update) async {
     final id = update.task.taskId;
     final rec = _records[id];
@@ -1816,6 +1838,22 @@ class DownloadManager extends ChangeNotifier {
     if (update is TaskProgressUpdate) {
       if (rec.status == DownloadStatus.paused) return;
       if (update.progress >= 0) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        if (now - (_directNotificationAt[id] ?? 0) >= 900) {
+          _directNotificationAt[id] = now;
+          DownloadService.observe({
+            'id': id,
+            'status': 'progress',
+            'title': rec.showTitle,
+            'subtitle': _notificationSubtitle(rec),
+            'progress': update.progress,
+            if (update.expectedFileSize > 0) ...{
+              'total': update.expectedFileSize,
+              'bytes': (update.expectedFileSize * update.progress).round(),
+            },
+            if (update.networkSpeed > 0) 'speed': update.networkSpeed * 1000000,
+          });
+        }
         _put(
           rec.copyWith(
             status: DownloadStatus.downloading,
@@ -1831,6 +1869,21 @@ class DownloadManager extends ChangeNotifier {
     }
 
     if (update is TaskStatusUpdate) {
+      if (update.status.isFinalState) _directNotificationAt.remove(id);
+      DownloadService.observe({
+        'id': id,
+        'title': rec.showTitle,
+        'subtitle': _notificationSubtitle(rec),
+        'status': switch (update.status) {
+          TaskStatus.enqueued => 'queued',
+          TaskStatus.running => 'downloading',
+          TaskStatus.paused => 'paused',
+          TaskStatus.complete => 'finalizing',
+          TaskStatus.canceled => 'canceled',
+          TaskStatus.notFound || TaskStatus.failed => 'done',
+          TaskStatus.waitingToRetry => 'retrying',
+        },
+      });
       switch (update.status) {
         case TaskStatus.enqueued:
           _put(rec.copyWith(status: DownloadStatus.queued));
@@ -1847,6 +1900,7 @@ class DownloadManager extends ChangeNotifier {
               await _finish(rec, task, update.mimeType);
             } finally {
               _directFinalizing.remove(id);
+              DownloadService.observe({'id': id, 'status': 'done'});
               if (_tasks[id]?.creationTime.millisecondsSinceEpoch ==
                   task.creationTime.millisecondsSinceEpoch) {
                 await _forgetDirectJob(id);

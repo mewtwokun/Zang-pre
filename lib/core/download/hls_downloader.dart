@@ -51,6 +51,7 @@ class HlsDownloader {
     required bool Function() canceled,
     int? connections,
     Directory? checkpointDirectory,
+    void Function(int bytes, bool cached)? onSegmentBytes,
     Future<bool> Function(List<String> urls, bool fragmented)? nativeTransfer,
   }) async {
     // Segment-fetch parallelism for THIS download (clamped); defaults to 4.
@@ -83,6 +84,7 @@ class HlsDownloader {
         onProgress: (p) => onProgress(p * _audioShare),
         canceled: canceled,
         connections: connections,
+        onSegmentBytes: onSegmentBytes,
         checkpointDirectory: checkpointDirectory == null
             ? null
             : Directory('${checkpointDirectory.path}/audio'),
@@ -163,7 +165,10 @@ class HlsDownloader {
           ]);
     Future<Uint8List?> readOrFetch(int index, String uri) async {
       final cached = await checkpoint?.read(index);
-      if (cached != null) return cached;
+      if (cached != null) {
+        onSegmentBytes?.call(cached.length, true);
+        return cached;
+      }
       var bytes = await _fetchBytes(
         uri,
         headers,
@@ -184,6 +189,7 @@ class HlsDownloader {
       if (index >= 0 && pl.initUrl == null) bytes = hlsStripToTsSync(bytes);
       if (bytes.isEmpty || canceled()) return null;
       await checkpoint?.write(index, bytes);
+      onSegmentBytes?.call(bytes.length, false);
       return bytes;
     }
 

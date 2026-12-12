@@ -373,6 +373,11 @@ class MainActivity : AppCompatActivity(), FlutterEngineConfigurator {
     // A "new episode" notification tapped while the app is already running:
     // forward its payload to Dart so it opens that show's Detail.
     override fun onNewIntent(intent: Intent) {
+        if (intent.action == com.spyou.watch_app.download.DownloadNotifications.OPEN) {
+            com.spyou.watch_app.download.DownloadNotifications.from(this).requestOpen()
+            hlsServiceChannel?.invokeMethod("openDownloads", null)
+            intent.action = null
+        }
         openingExplicitDestination =
             intent.action == Intent.ACTION_VIEW || intent.hasExtra("notif_payload")
         super.onNewIntent(intent)
@@ -474,6 +479,10 @@ class MainActivity : AppCompatActivity(), FlutterEngineConfigurator {
     private var hlsServiceChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        if (intent?.action == com.spyou.watch_app.download.DownloadNotifications.OPEN) {
+            com.spyou.watch_app.download.DownloadNotifications.from(this).requestOpen()
+            intent.action = null
+        }
         com.spyou.watch_app.download.HlsDownloadService.detach(hlsServiceChannel)
         hlsServiceChannel = com.spyou.watch_app.download.HlsDownloadService.attach(
             applicationContext, flutterEngine.dartExecutor.binaryMessenger,

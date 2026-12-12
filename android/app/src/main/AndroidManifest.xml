@@ -30,6 +30,7 @@
     <uses-feature android:name="android.hardware.camera.flash" android:required="false"/>
     <!-- Download progress notification (Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <!-- In-app update: install the downloaded APK via the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Foreground service so HLS downloads continue in the background. -->
@@ -92,6 +93,7 @@
             tools:node="remove" />
         <receiver android:name="id.flutter.flutter_background_service.BootReceiver"
             tools:node="remove" />
+        <receiver android:name=".download.DownloadNotificationReceiver" android:exported="false" />
         <service android:name=".download.HlsDownloadService"
             android:exported="false"
             android:stopWithTask="false"

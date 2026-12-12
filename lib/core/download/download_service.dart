@@ -70,6 +70,36 @@ class DownloadService {
     }
   }
 
+  static Future<({bool supported, bool enabled})> liveUpdates() async {
+    if (!Platform.isAndroid) return (supported: false, enabled: false);
+    try {
+      final state = await _android.invokeMapMethod<String, bool>('liveUpdates');
+      return (
+        supported: state?['supported'] == true,
+        enabled: state?['enabled'] == true,
+      );
+    } on MissingPluginException {
+      return (supported: false, enabled: false);
+    }
+  }
+
+  static Future<void> setLiveUpdates(bool enabled) =>
+      _android.invokeMethod<void>('setLiveUpdates', enabled);
+
+  static Future<void> openPromotionSettings() async {
+    await _android.invokeMethod<bool>('promotionSettings');
+  }
+
+  static Future<bool> consumeOpenDownloads() async {
+    if (!Platform.isAndroid) return false;
+    return await _android.invokeMethod<bool>('consumeOpen') ?? false;
+  }
+
+  static void observe(Map<String, dynamic> data) {
+    if (!Platform.isAndroid) return;
+    unawaited(_android.invokeMethod<void>('observe', data));
+  }
+
   static const String channelId = 'zangetsu_downloads';
   static const String sharedDir = 'Zangetsu';
   static const String resultsDirName = '.results';
@@ -85,6 +115,8 @@ class DownloadService {
       _android.setMethodCallHandler((call) async {
         if (call.method == 'event') {
           instance._events.add(call.arguments as Map<Object?, Object?>);
+        } else if (call.method == 'openDownloads') {
+          instance._events.add({'method': 'openDownloads'});
         }
       });
       return;
@@ -143,7 +175,6 @@ void downloadServiceOnStart(ServiceInstance service) {
       on: service.on,
       emit: service.invoke,
       stop: service.stopSelf,
-      notify: (_, _) async {},
     ),
   );
 }
@@ -177,10 +208,7 @@ void androidHlsWorker(List<String> arguments) {
         );
       },
       stop: () => DownloadService._worker.invokeMethod<void>('stop'),
-      notify: (title, content) => DownloadService._worker.invokeMethod<void>(
-        'notification',
-        {'title': title, 'content': content},
-      ),
+      ready: () => DownloadService._worker.invokeMethod<void>('ready'),
     ),
   );
 }
@@ -189,7 +217,7 @@ Future<void> _runDownloadWorker({
   required Stream<Map<String, dynamic>?> Function(String) on,
   required void Function(String, Map<String, dynamic>) emit,
   required FutureOr<void> Function() stop,
-  required Future<void> Function(String, String) notify,
+  Future<void> Function()? ready,
 }) async {
   final dio = Dio(
     BaseOptions(
@@ -210,6 +238,7 @@ Future<void> _runDownloadWorker({
   var parallelLimit = 3;
   // Live worker count — [pump] tops it back up to [parallelLimit] as jobs arrive.
   var running = 0;
+  var nativeActions = 0;
   var networkChange = Completer<void>();
   on('network').listen((data) {
     if (data?['online'] == true && !networkChange.isCompleted) {
@@ -238,7 +267,10 @@ Future<void> _runDownloadWorker({
     try {
       journal = await journalFuture;
       final current = await journal.job(id);
-      if (current == null || current['paused'] == true) return;
+      if (current == null ||
+          current['paused'] == true ||
+          current['failed'] == true)
+        return;
       if (canceled.remove(id)) {
         await journal.remove(id);
         return;
@@ -248,8 +280,6 @@ Future<void> _runDownloadWorker({
       final headers = Map<String, String>.from(job['headers'] as Map? ?? {});
       final outputPath = job['outputPath'] as String;
       final quality = job['quality'] as String? ?? 'best';
-      final label = job['label'] as String? ?? 'Episode';
-      final showTitle = job['showTitle'] as String? ?? '';
       final sharedSubDir =
           job['sharedSubDir'] as String? ?? DownloadService.sharedDir;
       final connections = job['connections'] as int?;
@@ -276,8 +306,7 @@ Future<void> _runDownloadWorker({
         }
       }
 
-      await notify('Downloading $showTitle', '$label · 0%');
-      emit('downloading', {'id': id});
+      emit('downloading', _notificationData(job));
 
       final useNativeIos =
           Platform.isIOS &&
@@ -285,9 +314,11 @@ Future<void> _runDownloadWorker({
           job['customUri'] == null;
       var nativeIosCompleted = useNativeIos && await _attachIosTransfer(id);
       Future<List<OfflineSubtitle>>? subtitles;
-      var lastPct = -1;
       final progressClock = Stopwatch()..start();
-      var lastProgressMs = -500;
+      var lastProgressMs = 0;
+      var previousNetworkBytes = 0;
+      var networkBytes = 0;
+      var verifiedBytes = 0;
       String? failReason;
       for (var attempt = 0; !nativeIosCompleted; attempt++) {
         if (shouldStop()) break;
@@ -299,6 +330,7 @@ Future<void> _runDownloadWorker({
           attempt--;
           continue;
         }
+        verifiedBytes = 0;
         failReason = await hls.download(
           url: url,
           headers: headers,
@@ -306,6 +338,10 @@ Future<void> _runDownloadWorker({
           preferredQuality: quality,
           connections: connections,
           checkpointDirectory: journal.checkpoints(id),
+          onSegmentBytes: (bytes, cached) {
+            verifiedBytes += bytes;
+            if (!cached) networkBytes += bytes;
+          },
           nativeTransfer: useNativeIos
               ? (urls, fragmented) async {
                   final offline = await (subtitles ??= saveSubtitles());
@@ -324,14 +360,19 @@ Future<void> _runDownloadWorker({
               : null,
           onProgress: (p) {
             final now = progressClock.elapsedMilliseconds;
-            if (p < 1 && now - lastProgressMs < 500) return;
+            final elapsed = now - lastProgressMs;
+            if (p < 1 && elapsed < 1000) return;
+            final speed = elapsed >= 500
+                ? (networkBytes - previousNetworkBytes) * 1000 / elapsed
+                : null;
+            previousNetworkBytes = networkBytes;
             lastProgressMs = now;
-            emit('progress', {'id': id, 'progress': p});
-            final pct = (p * 100).floor();
-            if (pct != lastPct) {
-              lastPct = pct;
-              notify('Downloading $showTitle', '$label · $pct%');
-            }
+            emit(p >= 1 ? 'finalizing' : 'progress', {
+              'id': id,
+              'progress': p,
+              'bytes': verifiedBytes,
+              if (speed != null && speed > 0) 'speed': speed,
+            });
           },
           canceled: shouldStop,
         );
@@ -357,7 +398,7 @@ Future<void> _runDownloadWorker({
       if (paused.contains(id) || await journal.job(id) == null) return;
       if (failReason != null) {
         await _writeResult(id, status: 'failed', error: failReason);
-        await journal.remove(id);
+        await journal.save({...job, 'failed': true});
         emit('failed', {'id': id, 'error': failReason});
         return;
       }
@@ -449,7 +490,11 @@ Future<void> _runDownloadWorker({
     await runJob(queue.removeAt(0));
     running--;
     pump();
-    if (running == 0 && queue.isEmpty && queuedIds.isEmpty) await stop();
+    if (running == 0 &&
+        queue.isEmpty &&
+        queuedIds.isEmpty &&
+        nativeActions == 0)
+      await stop();
   }
 
   // Spawn workers until [parallelLimit] are live (or the queue empties). Called
@@ -470,6 +515,7 @@ Future<void> _runDownloadWorker({
         canceled.contains(id) ||
         paused.contains(id) ||
         job['paused'] == true ||
+        job['failed'] == true ||
         queuedIds.contains(id) ||
         runningIds.contains(id)) {
       return;
@@ -483,6 +529,7 @@ Future<void> _runDownloadWorker({
         return;
       }
       queue.add(job);
+      emit('queued', _notificationData(job));
       pump();
     } catch (_) {
       queuedIds.remove(id);
@@ -562,11 +609,63 @@ Future<void> _runDownloadWorker({
       } catch (_) {}
     }
   });
+  on('nativeControl').listen((data) async {
+    final id = data?['id'];
+    final command = data?['command'];
+    if (id is! String || command is! String) return;
+    nativeActions++;
+    try {
+      final journal = await journalFuture;
+      final job = await journal.job(id);
+      if (job == null) return;
+      if (command == 'pause') {
+        await journal.save({...job, 'paused': true});
+        if (runningIds.contains(id)) paused.add(id);
+        queue.removeWhere((job) => job['id'] == id);
+        queuedIds.remove(id);
+        emit('paused', _notificationData(job));
+      } else if (command == 'cancel') {
+        canceled.add(id);
+        await journal.remove(id);
+        queue.removeWhere((job) => job['id'] == id);
+        queuedIds.remove(id);
+        if (!runningIds.contains(id)) await journal.clearCheckpoints(id);
+        await _writeResult(id, status: 'canceled');
+        emit('canceled', _notificationData(job));
+      } else if (command == 'resume' || command == 'retry') {
+        final next = {...job, 'paused': false, 'failed': false};
+        await journal.save(next);
+        final results = await DownloadService.resultsDir();
+        await _deleteIfPresent(File('${results.path}/$id.json'));
+        canceled.remove(id);
+        await queueJob(next);
+      }
+      if (!networkChange.isCompleted) networkChange.complete();
+    } finally {
+      nativeActions--;
+      if (running == 0 &&
+          queue.isEmpty &&
+          queuedIds.isEmpty &&
+          nativeActions == 0)
+        await stop();
+    }
+  });
   on('stop').listen((_) => stop());
 
+  await ready?.call();
   await restorePendingJobs();
-  if (Platform.isAndroid && running == 0 && queuedIds.isEmpty) await stop();
+  if (Platform.isAndroid &&
+      running == 0 &&
+      queuedIds.isEmpty &&
+      nativeActions == 0)
+    await stop();
 }
+
+Map<String, dynamic> _notificationData(Map<String, dynamic> job) => {
+  'id': job['id'],
+  'title': job['showTitle'],
+  'subtitle': job['notificationSubtitle'] ?? job['label'],
+};
 
 /// Persist a completion marker the UI reconciles on next launch (covers
 /// downloads that finished while the app was killed).
