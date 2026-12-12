@@ -659,6 +659,7 @@ class _MihonSourceRowState extends State<_MihonSourceRow> {
   }
 
   Future<void> _applyUpdate(MihonUpdate update) async {
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     setState(() => _busy = true);
     try {
@@ -667,13 +668,13 @@ class _MihonSourceRowState extends State<_MihonSourceRow> {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.updatedName(update.name))),
+          SnackBar(content: Text(l10n.updatedName(update.name))),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.updateFailed('$e'))),
+          SnackBar(content: Text(l10n.updateFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);

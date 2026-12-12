@@ -921,6 +921,7 @@ class _AniScreenTvExtensionRowState extends State<_AniScreenTvExtensionRow> {
   bool _busy = false;
 
   Future<void> _install() async {
+    final l10n = context.l10n;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -934,14 +935,14 @@ class _AniScreenTvExtensionRowState extends State<_AniScreenTvExtensionRow> {
         ..clearSnackBars()
         ..showSnackBar(
           SnackBar(
-            content: Text(context.l10n.installedName(widget.entry.name)),
+            content: Text(l10n.installedName(widget.entry.name)),
           ),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.installFailed('$e'))),
+          SnackBar(content: Text(l10n.installFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -949,6 +950,7 @@ class _AniScreenTvExtensionRowState extends State<_AniScreenTvExtensionRow> {
   }
 
   Future<void> _uninstall() async {
+    final l10n = context.l10n;
     final ok = await _aniScreenTvConfirm(
       context,
       title: context.l10n.uninstallNameQuestion(widget.entry.name),
@@ -977,14 +979,14 @@ class _AniScreenTvExtensionRowState extends State<_AniScreenTvExtensionRow> {
         ..clearSnackBars()
         ..showSnackBar(
           SnackBar(
-            content: Text(context.l10n.uninstalledName(widget.entry.name)),
+            content: Text(l10n.uninstalledName(widget.entry.name)),
           ),
         );
     } catch (e) {
       messenger
         ..clearSnackBars()
         ..showSnackBar(
-          SnackBar(content: Text(context.l10n.uninstallFailed('$e'))),
+          SnackBar(content: Text(l10n.uninstallFailed('$e'))),
         );
     } finally {
       if (mounted) setState(() => _busy = false);
