@@ -9,6 +9,7 @@ class StorageSettingsScreen extends StatelessWidget {
   const StorageSettingsScreen({super.key});
 
   Future<void> _clearImageCache(BuildContext context) async {
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
@@ -19,15 +20,16 @@ class StorageSettingsScreen extends StatelessWidget {
       // that matters for freeing memory immediately.
     }
     messenger.showSnackBar(
-      SnackBar(content: Text(context.l10n.imageCacheCleared)),
+      SnackBar(content: Text(l10n.imageCacheCleared)),
     );
   }
 
   Future<void> _clearProviderCache(BuildContext context) async {
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     await sl<ProviderDownloader>().clear();
     messenger.showSnackBar(
-      SnackBar(content: Text(context.l10n.providerCacheCleared)),
+      SnackBar(content: Text(l10n.providerCacheCleared)),
     );
   }
 
