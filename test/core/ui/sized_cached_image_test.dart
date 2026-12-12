@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:watch_app/core/ui/sized_cached_image.dart';
@@ -32,5 +33,30 @@ void main() {
 
   test('only the height bounded still sizes from it', () {
     expect(w(const BoxConstraints(maxHeight: 90)), (90 * 16 / 9 * 3).ceil());
+  });
+
+  testWidgets('an explicit width/height sizes the decode, not the parent', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MediaQuery(
+        data: MediaQueryData(devicePixelRatio: 2),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            child: SizedCachedImage(
+              imageUrl: 'https://x/a.jpg',
+              width: 52,
+              height: 52,
+            ),
+          ),
+        ),
+      ),
+    );
+    final img = tester.widget<CachedNetworkImage>(
+      find.byType(CachedNetworkImage),
+    );
+    // 52 px box at 2x: the 16:9 margin (52 * 16/9 * 2 = 185 px) beats 104 px.
+    expect(img.memCacheWidth, 185);
   });
 }

@@ -16,6 +16,8 @@ class SizedCachedImage extends StatelessWidget {
     required this.imageUrl,
     this.cacheManager,
     this.httpHeaders,
+    this.width,
+    this.height,
     this.fit,
     this.alignment = Alignment.center,
     this.placeholder,
@@ -25,6 +27,8 @@ class SizedCachedImage extends StatelessWidget {
   final String imageUrl;
   final BaseCacheManager? cacheManager;
   final Map<String, String>? httpHeaders;
+  final double? width;
+  final double? height;
   final BoxFit? fit;
   final Alignment alignment;
   final PlaceholderWidgetBuilder? placeholder;
@@ -52,7 +56,13 @@ class SizedCachedImage extends StatelessWidget {
         imageUrl: imageUrl,
         cacheManager: cacheManager,
         httpHeaders: httpHeaders,
-        memCacheWidth: decodeWidthFor(constraints, dpr),
+        // An explicit width/height wins over what the parent offers.
+        memCacheWidth: decodeWidthFor(
+          constraints.tighten(width: width, height: height),
+          dpr,
+        ),
+        width: width,
+        height: height,
         fit: fit,
         alignment: alignment,
         placeholder: placeholder,

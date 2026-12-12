@@ -213,7 +213,7 @@ class _RelationsTab extends StatelessWidget {
                   ? 16 / 9
                   : 2 / 3,
               child: (r.cover != null && r.cover!.isNotEmpty)
-                  ? CachedNetworkImage(
+                  ? SizedCachedImage(
                       imageUrl: r.cover!,
                       fit: BoxFit.cover,
                       placeholder: (_, _) =>

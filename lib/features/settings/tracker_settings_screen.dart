@@ -1,5 +1,4 @@
 import 'settings_scaffold.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -8,6 +7,7 @@ import '../../l10n/l10n.dart';
 import '../../core/tracker/tracker.dart';
 import '../../core/ui/app_dialog.dart';
 import '../../core/ui/settings_widgets.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 /// Connect / disconnect any [Tracker] (AniList, MyAnimeList, Simkl) and toggle
 /// its auto-sync. Connecting opens the provider's OAuth consent in the browser;
@@ -167,7 +167,7 @@ class _TrackerSettingsScreenState extends State<TrackerSettingsScreen> {
             children: [
               if (connected && (_t.viewerAvatar?.isNotEmpty ?? false))
                 ClipOval(
-                  child: CachedNetworkImage(
+                  child: SizedCachedImage(
                     imageUrl: _t.viewerAvatar!,
                     width: 52,
                     height: 52,

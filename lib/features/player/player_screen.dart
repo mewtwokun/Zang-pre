@@ -101,6 +101,7 @@ import 'color_profiles.dart';
 import 'shader_presets.dart';
 import 'drm_player_screen.dart';
 import '../../l10n/l10n.dart';
+import 'package:watch_app/core/ui/sized_cached_image.dart';
 
 part 'player_cast_panel.dart';
 part 'player_overlays.dart';
@@ -3505,7 +3506,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 borderRadius: BorderRadius.circular(8),
                 child: AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: CachedNetworkImage(
+                  child: SizedCachedImage(
                     imageUrl: img,
                     httpHeaders: widget.coverHeaders,
                     fit: BoxFit.cover,
