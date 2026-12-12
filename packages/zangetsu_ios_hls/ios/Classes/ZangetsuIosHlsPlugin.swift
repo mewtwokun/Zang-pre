@@ -145,11 +145,15 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     }
 
     func cancel(_ id: String, discard: Bool) {
-        queue.async { self.cancelOnQueue(id, discard: discard) }
+        queue.async {
+            self.activity(id, status: discard ? "canceled" : "paused")
+            self.cancelOnQueue(id, discard: discard)
+        }
     }
 
     private func cancelOnQueue(_ id: String, discard: Bool = true) {
         guard safeComponent(id), !pausing.contains(id) else { return }
+        activity(id, status: "fallback")
         if discard { try? files.removeItem(at: folder(id)) }
         pendingIndices.removeValue(forKey: id)
         pausing.insert(id)
@@ -203,6 +207,8 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
                 !active.contains($0) && !files.fileExists(atPath: segment(plan.id, $0).path)
             }
         }
+        let completed = plan.urls.count - active.count - (pendingIndices[plan.id]?.count ?? 0)
+        activity(plan.id, status: "downloading", progress: Double(max(0, completed)) / Double(plan.urls.count))
         var slots = max(1, min(16, plan.connections)) - active.count
         while slots > 0, let index = pendingIndices[plan.id]?.popLast() {
             var request = URLRequest(url: plan.urls[index])
@@ -215,6 +221,7 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
         }
         if activeTasks[plan.id]?.isEmpty != false && pendingIndices[plan.id]?.isEmpty == true {
             do {
+                activity(plan.id, status: "finalizing", progress: 1)
                 try publish(plan)
                 succeed(plan)
             } catch {
@@ -297,10 +304,24 @@ private final class HlsTransfer: NSObject, URLSessionDownloadDelegate {
     }
 
     private func succeed(_ plan: Plan) {
+        activity(plan.id, status: "done", progress: 1)
         try? files.removeItem(at: folder(plan.id))
         activeTasks.removeValue(forKey: plan.id)
         pendingIndices.removeValue(forKey: plan.id)
         reply(completions.removeValue(forKey: plan.id) ?? [], true)
+    }
+
+    // Native URLSession callbacks also run when no Flutter engine is present.
+    // Only send display metadata, never source URLs or headers.
+    private func activity(_ id: String, status: String, progress: Double? = nil) {
+        let job = journalJob(id)
+        var info: [String: Any] = ["id": id, "status": status]
+        if let title = job?["showTitle"] as? String { info["title"] = title }
+        if let subtitle = (job?["notificationSubtitle"] ?? job?["label"]) as? String {
+            info["subtitle"] = subtitle
+        }
+        if let progress { info["progress"] = progress }
+        NotificationCenter.default.post(name: Notification.Name("zangetsu.nativeDownloadActivity"), object: nil, userInfo: info)
     }
 
     private func concatenate(_ inputs: [(URL, UInt64)], into output: URL) throws {

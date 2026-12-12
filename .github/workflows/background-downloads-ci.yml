@@ -175,6 +175,14 @@ jobs:
           PYTHON
           fi
       - run: flutter build ios --release --no-codesign
+      - name: Run iOS native tests on an available iPhone simulator
+        run: |
+          set -euo pipefail
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(devices,reverse=True) if "iOS" in runtime for d in devices[runtime] if d["name"].startswith("iPhone") and d.get("isAvailable")))' )"
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" \
+            -parallel-testing-enabled NO -only-testing:RunnerTests/RunnerTests/testDownloadActivityStateClampsAndLabelsProgress \
+            CODE_SIGNING_ALLOWED=NO test
 
   android-notifications-emulator:
     if: github.ref == 'refs/heads/fix/background-downloads'

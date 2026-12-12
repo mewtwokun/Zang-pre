@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import ActivityKit
 import zangetsu_ios_hls
 
 @main
@@ -14,6 +15,12 @@ import zangetsu_ios_hls
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    if #available(iOS 16.2, *) {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(nativeDownloadActivity(_:)),
+        name: Notification.Name("zangetsu.nativeDownloadActivity"), object: nil
+      )
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -32,6 +39,13 @@ import zangetsu_ios_hls
     )
   }
 
+  @objc private func nativeDownloadActivity(_ notification: Notification) {
+    guard #available(iOS 16.2, *), let data = notification.userInfo as? [String: Any] else { return }
+    Task { @MainActor in
+      DownloadActivityCoordinator.shared.receive(data, native: true)
+    }
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     if #available(iOS 16.0, *) {
       let textures = MpvTextureRegistry(registry: engineBridge.pluginRegistry)
@@ -41,6 +55,16 @@ import zangetsu_ios_hls
       }
     } else {
       GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DownloadActivity") {
+      let channel = FlutterMethodChannel(name: "zangetsu/download_activity", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { call, result in
+        guard call.method == "observe" else { result(FlutterMethodNotImplemented); return }
+        if #available(iOS 16.2, *), let data = call.arguments as? [String: Any] {
+          Task { @MainActor in DownloadActivityCoordinator.shared.receive(data, native: false) }
+        }
+        result(nil)
+      }
     }
     // Phone-remote bridge (Keychain pairing, Bonjour discovery, QR scan, Live Activity).
     // No player handler on iPhone: it is only the remote, never the receiver.
@@ -141,6 +165,70 @@ import zangetsu_ios_hls
         }
         task.resume()
       }
+    }
+  }
+}
+
+@available(iOS 16.2, *)
+@MainActor
+final class DownloadActivityCoordinator {
+  static let shared = DownloadActivityCoordinator()
+  private var nativeIds = Set<String>()
+  private var pending: [(String, DownloadActivityAttributes.ContentState)] = []
+  private var draining = false
+  private var last: [String: (DownloadActivityAttributes.ContentState, Date)] = [:]
+
+  func receive(_ data: [String: Any], native: Bool) {
+    guard let id = data["id"] as? String, !id.isEmpty,
+          let status = data["status"] as? String else { return }
+    if native && status == "fallback" {
+      nativeIds.remove(id)
+      return
+    }
+    if native && ["downloading", "finalizing"].contains(status) { nativeIds.insert(id) }
+    let old = last[id]?.0
+    let state = DownloadActivityAttributes.ContentState(
+      title: data["title"] as? String ?? old?.title ?? "Zangetsu",
+      subtitle: data["subtitle"] as? String ?? old?.subtitle ?? "",
+      status: status, progress: (data["progress"] as? NSNumber)?.doubleValue
+    )
+    if !native && nativeIds.contains(id) && !state.isTerminal { return }
+    if state.isTerminal { nativeIds.remove(id) }
+    // Don't flood ActivityKit with repeated progress callbacks. State changes
+    // and terminal events bypass the throttle; refresh staleDate on real events.
+    let now = Date()
+    if let (previous, timestamp) = last[id], previous.status == state.status,
+       !state.isTerminal, now.timeIntervalSince(timestamp) < 2 { return }
+    if last[id]?.0 == state && state.isTerminal { return }
+    last[id] = (state, now)
+    pending.removeAll { $0.0 == id && !$0.1.isTerminal }
+    pending.append((id, state))
+    guard !draining else { return }
+    draining = true
+    Task { @MainActor in
+      while !pending.isEmpty {
+        let (id, snapshot) = pending.removeFirst()
+        await apply(id, snapshot)
+      }
+      draining = false
+    }
+  }
+
+  private func apply(_ id: String, _ state: DownloadActivityAttributes.ContentState) async {
+    let existing = Activity<DownloadActivityAttributes>.activities.first { $0.attributes.id == id }
+    let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(90))
+    if state.isTerminal {
+      if let existing {
+        await existing.end(content, dismissalPolicy: state.status == "canceled" ? .immediate : .after(Date().addingTimeInterval(30)))
+      }
+      return
+    }
+    if let existing {
+      await existing.update(content)
+    } else if state.status == "downloading",
+              UIApplication.shared.applicationState == .active,
+              ActivityAuthorizationInfo().areActivitiesEnabled {
+      _ = try? Activity.request(attributes: DownloadActivityAttributes(id: id), content: content, pushType: nil)
     }
   }
 }
