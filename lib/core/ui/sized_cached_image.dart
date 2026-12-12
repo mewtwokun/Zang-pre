@@ -20,6 +20,7 @@ class SizedCachedImage extends StatelessWidget {
     this.height,
     this.fit,
     this.alignment = Alignment.center,
+    this.fadeInDuration = const Duration(milliseconds: 500),
     this.placeholder,
     this.errorWidget,
   });
@@ -31,6 +32,7 @@ class SizedCachedImage extends StatelessWidget {
   final double? height;
   final BoxFit? fit;
   final Alignment alignment;
+  final Duration fadeInDuration;
   final PlaceholderWidgetBuilder? placeholder;
   final LoadingErrorWidgetBuilder? errorWidget;
 
@@ -65,6 +67,7 @@ class SizedCachedImage extends StatelessWidget {
         height: height,
         fit: fit,
         alignment: alignment,
+        fadeInDuration: fadeInDuration,
         placeholder: placeholder,
         errorWidget: errorWidget,
       ),
