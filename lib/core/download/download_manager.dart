@@ -173,6 +173,32 @@ class DownloadManager extends ChangeNotifier {
     }
   }
 
+  Future<void> _restoreUnresolvedDownloads(
+    List<DownloadRecord> candidates,
+  ) async {
+    await Future.wait([
+      reconcileBackgroundResults(),
+      _restoreDirectDownloads(),
+    ]);
+    if (candidates.isEmpty) return;
+    try {
+      final journal = await DownloadService.jobJournal();
+      for (final record in candidates) {
+        if (!identical(_records[record.id], record) ||
+            _tasks.containsKey(record.id) ||
+            await journal.job(record.id) != null ||
+            !identical(_records[record.id], record))
+          continue;
+        await _resolveAndEnqueue(record);
+      }
+    } catch (error) {
+      AppLogger.instance.log(
+        '[download.recovery] source recovery failed (${error.runtimeType})',
+        level: 'W',
+      );
+    }
+  }
+
   Future<void> _forgetDirectJob(String id) async {
     try {
       await (await DownloadService.directJournal()).remove(id);
@@ -228,8 +254,15 @@ class DownloadManager extends ChangeNotifier {
     _listenBackgroundService();
     _listenTorrentDownloads();
     unawaited(_publishPreviouslyDownloadedSubtitles());
-    unawaited(reconcileBackgroundResults());
-    unawaited(_restoreDirectDownloads());
+    unawaited(
+      _restoreUnresolvedDownloads([
+        for (final record in _records.values)
+          if (!record.isTorrent &&
+              (record.status == DownloadStatus.queued ||
+                  record.status == DownloadStatus.resolving))
+            record,
+      ]),
+    );
   }
 
   /// Existing completed downloads predate public subtitle copies. Publish them
@@ -415,7 +448,7 @@ class DownloadManager extends ChangeNotifier {
     try {
       final dir = await DownloadService.resultsDir();
       if (!await dir.exists()) return;
-      for (final entity in dir.listSync()) {
+      await for (final entity in dir.list()) {
         if (entity is! File || !entity.path.endsWith('.json')) continue;
         try {
           final m = jsonDecode(await entity.readAsString()) as Map;
@@ -1808,6 +1841,8 @@ class DownloadManager extends ChangeNotifier {
         case TaskStatus.complete:
           if (update.task case final DownloadTask task) {
             _directFinalizing.add(id);
+            _put(rec.copyWith(status: DownloadStatus.finalizing));
+            notifyListeners();
             try {
               await _finish(rec, task, update.mimeType);
             } finally {

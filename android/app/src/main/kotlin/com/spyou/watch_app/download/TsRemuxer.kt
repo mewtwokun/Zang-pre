@@ -130,6 +130,7 @@ object TsRemuxer {
             val maxOut = HashMap<Int, Long>()    // max output PTS emitted
             val tracksWithSamples = HashSet<Int>()
             while (true) {
+                if (Thread.currentThread().isInterrupted) return false
                 // Interleave the inputs by timestamp: MediaMuxer buffers whatever
                 // the other track hasn't caught up to, so writing all the video and
                 // then all the audio would hold the whole episode in memory.

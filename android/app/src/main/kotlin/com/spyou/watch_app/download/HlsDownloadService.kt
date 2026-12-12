@@ -2,6 +2,7 @@ package com.spyou.watch_app.download
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.IBinder
 import android.provider.MediaStore
+import android.util.AtomicFile
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -23,6 +25,8 @@ import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.InterruptedIOException
+import java.io.OutputStream
 import java.util.concurrent.Executors
 
 /** Hosts the HLS worker in a Flutter engine owned by Android's service. */
@@ -83,10 +87,14 @@ class HlsDownloadService : Service() {
                             result.success(null)
                         }
                         "notification" -> {
-                            notificationManager.notify(
-                                NOTIFICATION_ID,
-                                notification(call.argument("title"), call.argument("content")),
-                            )
+                            try {
+                                notificationManager.notify(
+                                    NOTIFICATION_ID,
+                                    notification(call.argument("title"), call.argument("content")),
+                                )
+                            } catch (_: SecurityException) {
+                                // Android can run the FGS when notifications are denied.
+                            }
                             result.success(null)
                         }
                         "remux" -> {
@@ -179,7 +187,7 @@ class HlsDownloadService : Service() {
         worker = null
         engine?.destroy()
         engine = null
-        files.shutdown()
+        files.shutdownNow()
         super.onDestroy()
     }
 
@@ -190,6 +198,14 @@ class HlsDownloadService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
+            .apply {
+                packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+                    setContentIntent(PendingIntent.getActivity(
+                        this@HlsDownloadService, 0, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    ))
+                }
+            }
             .build()
 
     companion object {
@@ -229,6 +245,18 @@ class HlsDownloadService : Service() {
             if (ui === channel) ui = null
         }
 
+        private fun copyMedia(input: File, output: OutputStream) {
+            input.inputStream().use { source ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+
         private fun publishPublic(context: Context, path: String, directory: String): String? {
             val input = File(path)
             if (Build.VERSION.SDK_INT < 29) {
@@ -242,7 +270,7 @@ class HlsDownloadService : Service() {
                     if (target.exists()) return null
                     val staging = File.createTempFile("zangetsu-", ".part", folder)
                     try {
-                        input.copyTo(staging, overwrite = true)
+                        staging.outputStream().use { copyMedia(input, it) }
                         if (staging.renameTo(target)) target.path else null
                     } finally {
                         staging.delete()
@@ -252,6 +280,25 @@ class HlsDownloadService : Service() {
                 }
             }
             val resolver = context.contentResolver
+            val receipt = AtomicFile(File("$path.mediastore"))
+            val savedUri = try {
+                android.net.Uri.parse(receipt.readFully().toString(Charsets.UTF_8))
+            } catch (_: Exception) {
+                null
+            }
+            if (savedUri != null) {
+                val pending = try {
+                    resolver.query(savedUri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getInt(0) else null }
+                } catch (_: Exception) {
+                    null
+                }
+                if (pending == 0) return publishedPath(context, savedUri)
+                if (pending == 1) {
+                    try { resolver.delete(savedUri, null, null) } catch (_: Exception) {}
+                }
+                receipt.delete()
+            }
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, input.name)
                 put(MediaStore.Downloads.MIME_TYPE, if (input.extension == "mp4") "video/mp4" else "video/mp2t")
@@ -264,19 +311,21 @@ class HlsDownloadService : Service() {
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
                 row = uri
                 val stream = resolver.openOutputStream(uri) ?: return null
-                stream.use { output -> input.inputStream().use { it.copyTo(output) } }
+                stream.use { copyMedia(input, it) }
+                // Save the identity before the file becomes public. Recovery
+                // can adopt an already promoted row without inserting another.
+                val state = receipt.startWrite()
+                try {
+                    state.write(uri.toString().toByteArray(Charsets.UTF_8))
+                    receipt.finishWrite(state)
+                } catch (e: Exception) {
+                    receipt.failWrite(state)
+                    throw e
+                }
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 published = resolver.update(uri, values, null, null) == 1
-                if (!published) return null
-                val pathOnDisk = try {
-                    resolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use {
-                        if (it.moveToFirst()) it.getString(0) else null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                return pathOnDisk ?: uri.toString()
+                return if (published) publishedPath(context, uri) else null
             } catch (e: Exception) {
                 Log.w(TAG, "Public storage publication failed (${e.javaClass.simpleName})")
                 return null
@@ -285,6 +334,17 @@ class HlsDownloadService : Service() {
                     try { resolver.delete(it, null, null) } catch (_: Exception) {}
                 }
             }
+        }
+
+        private fun publishedPath(context: Context, uri: android.net.Uri): String {
+            val path = try {
+                context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            return path ?: uri.toString()
         }
 
         private fun publishToTree(context: Context, path: String, treeUri: String): String? {
@@ -298,7 +358,7 @@ class HlsDownloadService : Service() {
                     ?: return null
                 document = pending
                 val stream = context.contentResolver.openOutputStream(pending.uri) ?: return null
-                stream.use { output -> input.inputStream().use { it.copyTo(output) } }
+                stream.use { copyMedia(input, it) }
                 if (!pending.renameTo(input.name)) return null
                 document = null
                 return pending.uri.toString()

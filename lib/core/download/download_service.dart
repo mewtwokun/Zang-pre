@@ -413,6 +413,8 @@ Future<void> _runDownloadWorker({
         final remuxed =
             '${outputPath.substring(0, outputPath.lastIndexOf('.'))}.mp4';
         if (path != remuxed) await _deleteIfPresent(File(remuxed));
+        await _deleteIfPresent(File('$outputPath.mediastore'));
+        await _deleteIfPresent(File('$remuxed.mediastore'));
         await _deleteIfPresent(File('$outputPath$hlsAudioSuffix'));
       }
       emit('done', {
