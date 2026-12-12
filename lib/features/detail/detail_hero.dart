@@ -245,6 +245,10 @@ class _HeroTrailerState extends State<_HeroTrailer> with RouteAware {
     final url = hdUrl ?? await svc.streamUrl(widget.videoId, low: true);
     if (!mounted) return;
     if (url == null || url.isEmpty) {
+      AppLogger.instance.log(
+        '[trailer] ${widget.videoId} no playable link, keeping the cover',
+        level: 'W',
+      );
       setState(() => _errored = true);
       return;
     }
@@ -260,6 +264,17 @@ class _HeroTrailerState extends State<_HeroTrailer> with RouteAware {
     await playerRouteTeardownBarrier.waitUntilIdle();
     if (!mounted || !_routeLifecycle.canCreatePlayer || _errored) return;
     final player = createZPlayer();
+    try {
+      // The trailer playlist is a local file pointing at https segments, and
+      // its AAC audio is named `.ts`; ffmpeg refuses both unless told.
+      await player.mpv?.setProperty(
+        'demuxer-lavf-o',
+        'extension_picky=0,allowed_extensions=ALL,'
+            'protocol_whitelist=file,crypto,data,http,https,tcp,tls',
+      );
+    } catch (_) {
+      /* an engine without mpv just plays the link as is */
+    }
     final lifecycle = PlayerLifecycleGate();
     _playerLifecycle = lifecycle;
     final openToken = lifecycle.beginOpen();
@@ -274,7 +289,10 @@ class _HeroTrailerState extends State<_HeroTrailer> with RouteAware {
     // rather than showing a black first frame.
     _playingSub = player.stream.playing.listen((playing) {
       if (!mounted || player != _player) return;
-      if (playing && !_ready) setState(() => _ready = true);
+      if (playing && !_ready) {
+        AppLogger.instance.log('[trailer] ${widget.videoId} playing');
+        setState(() => _ready = true);
+      }
     });
     // Belt-and-braces loop: also restart on completion (covers engines where
     // PlaylistMode.single doesn't auto-restart a single media).
@@ -320,8 +338,12 @@ class _HeroTrailerState extends State<_HeroTrailer> with RouteAware {
           unawaited(_fallBackIfHdStalls(player, lifecycle, openToken));
         }
       }
-    } catch (_) {
+    } catch (e) {
       if (!mounted || player != _player) return;
+      AppLogger.instance.log(
+        '[trailer] ${widget.videoId} player failed to open: $e',
+        level: 'W',
+      );
       setState(() => _errored = true);
     }
   }

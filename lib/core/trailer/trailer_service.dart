@@ -1,9 +1,12 @@
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import '../logging/app_logger.dart';
 import '../models/provider_info.dart';
+import 'youtube_hls.dart';
 
 /// Resolves a YouTube trailer id for a title from a metadata provider.
 ///
@@ -34,20 +37,28 @@ class TrailerService {
     required ProviderType type,
     String? year,
   }) async {
-    switch (type) {
-      case ProviderType.anime:
-        return _anilistTrailer(title: title, englishTitle: englishTitle);
-      case ProviderType.movie:
-        return _tmdbTrailer(
-          title: title,
-          englishTitle: englishTitle,
-          year: year,
-        );
-      case ProviderType.manga:
-      case ProviderType.novel:
-        // No trailer source for reading types.
-        return null;
+    final id = await switch (type) {
+      ProviderType.anime => _anilistTrailer(
+        title: title,
+        englishTitle: englishTitle,
+      ),
+      ProviderType.movie => _tmdbTrailer(
+        title: title,
+        englishTitle: englishTitle,
+        year: year,
+      ),
+      // No trailer source for reading types.
+      ProviderType.manga || ProviderType.novel => Future<String?>.value(),
+    };
+    if (type == ProviderType.anime || type == ProviderType.movie) {
+      // The id on this line is the one the [trailer] hls/player lines below
+      // carry, so a title can be followed through the log.
+      AppLogger.instance.log(
+        '[trailer] lookup "$title" (${type.name}) → '
+        '${id == null ? 'no trailer found' : 'id $id'}',
+      );
     }
+    return id;
   }
 
   // ── Direct stream extraction (youtube_explode_dart) ───────────────────────
@@ -67,6 +78,11 @@ class TrailerService {
   /// them fresh each time you want to play (the hero / fullscreen do exactly
   /// that), never persist them.
   Future<String?> streamUrl(String youtubeId, {bool low = false}) async {
+    // HLS first: YouTube answers the library's Android/iOS/TV identities with
+    // stream links that 403, but still serves HLS to the visionOS one.
+    final hls = await _hls(youtubeId);
+    final viaHls = low ? await _lowPlaylist(youtubeId, hls) : hls?.master;
+    if (viaHls != null) return viaHls;
     // Parsing the watch page is synchronous. Only send IDs and URLs across
     // the isolate boundary so the HTTP client stays in the worker.
     try {
@@ -75,6 +91,61 @@ class TrailerService {
       return null;
     }
   }
+
+  /// The banner's playlist: light video plus audio, written to a temp file
+  /// (the player can't attach a separate audio track). Falls back to the
+  /// video-only link, which plays but stays silent when unmuted.
+  Future<String?> _lowPlaylist(String youtubeId, YoutubeHls? hls) async {
+    final text = hls?.lowMasterText;
+    if (text != null) {
+      try {
+        final f = File('${Directory.systemTemp.path}/trailer_$youtubeId.m3u8');
+        await f.writeAsString(text);
+        return f.uri.toString();
+      } catch (_) {}
+    }
+    return hls?.lowVideo;
+  }
+
+  // One lookup per trailer for a few minutes: the hero, the HD retry and the
+  // low-quality fallback all ask for the same id. Failures are not kept, so
+  // the next call tries again.
+  final Map<String, ({DateTime at, Future<YoutubeHls?> hls})> _hlsCache = {};
+
+  Future<YoutubeHls?> _hls(String youtubeId) {
+    final hit = _hlsCache[youtubeId];
+    if (hit != null &&
+        DateTime.now().difference(hit.at) < const Duration(minutes: 5)) {
+      return hit.hls;
+    }
+    final started = Stopwatch()..start();
+    final future = () async {
+      try {
+        final hls = await _fetchHls(youtubeId);
+        AppLogger.instance.log(
+          '[trailer] $youtubeId hls ok ${started.elapsedMilliseconds}ms '
+          '${hls.variants.length} renditions',
+        );
+        return hls;
+      } catch (e) {
+        AppLogger.instance.log(
+          '[trailer] $youtubeId hls failed ${started.elapsedMilliseconds}ms: '
+          '$e',
+          level: 'W',
+        );
+        _hlsCache.remove(youtubeId);
+        return null;
+      }
+    }();
+    _hlsCache[youtubeId] = (at: DateTime.now(), hls: future);
+    return future;
+  }
+
+  // Static so the isolate closure captures only the id. Spawned from the
+  // instance method it dragged `this` (and its pending Futures) along, and
+  // Isolate.run refused: "object is unsendable".
+  static Future<YoutubeHls> _fetchHls(String youtubeId) =>
+      Isolate.run(() => YoutubeHls.fetch(youtubeId));
 
   static Future<String?> _resolveMuxed(String youtubeId, bool low) async {
     final yt = YoutubeExplode();
@@ -101,6 +172,10 @@ class TrailerService {
   /// back to [streamUrl] (the light muxed 360p). Same short-lived-URL rule:
   /// resolve fresh, never persist.
   Future<({String video, String audio})?> streamUrlHd(String youtubeId) async {
+    final hls = await _hls(youtubeId);
+    final video = hls?.hdVideo;
+    final audio = hls?.audio;
+    if (video != null && audio != null) return (video: video, audio: audio);
     try {
       return await Isolate.run(() => _resolveHd(youtubeId));
     } catch (_) {
