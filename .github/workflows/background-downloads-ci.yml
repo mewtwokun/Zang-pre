@@ -28,13 +28,28 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.44.7"
           cache: true
       - run: flutter pub get && flutter gen-l10n
       - name: Build release APK with test signing
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if flutter build apk --release --target-platform android-arm64 2>&1 |
+              tee "$RUNNER_TEMP/background-downloads-android.log"; then
+              exit 0
+            fi
+            if [ "$attempt" = 3 ] ||
+              ! grep -q 'status code 429' "$RUNNER_TEMP/background-downloads-android.log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 45))"
+          done
       - name: Verify APK
         run: |
           set -euo pipefail
@@ -156,6 +171,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.44.7"
