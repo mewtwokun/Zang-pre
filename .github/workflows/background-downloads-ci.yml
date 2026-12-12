@@ -120,6 +120,27 @@ jobs:
           flutter-version: "3.44.7"
           cache: true
       - run: flutter pub get && flutter gen-l10n
+      - name: Configure unsigned verification without the optional Discord SDK
+        run: |
+          if [ ! -d ios/discord-sdk/discord_partner_sdk.xcframework ]; then
+            python3 - <<'PYTHON'
+          from pathlib import Path
+
+          project = Path('ios/Runner.xcodeproj/project.pbxproj')
+          project.write_text(''.join(
+              line for line in project.read_text().splitlines(keepends=True)
+              if 'discord_partner_sdk.xcframework' not in line
+              and 'DiscordPresenceBridge.mm in Sources' not in line
+          ))
+          delegate = Path('ios/Runner/AppDelegate.swift')
+          source = delegate.read_text()
+          start = source.index('    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DiscordPresenceBridge")')
+          end = source.index('    if let registrar', start + 1)
+          delegate.write_text((source[:start] + source[end:]).replace(
+              '  private var discordPresenceBridge: DiscordPresenceBridge?\n', ''
+          ))
+          PYTHON
+          fi
       - run: flutter build ios --release --no-codesign
 
   android-notifications-emulator:
@@ -140,18 +161,22 @@ jobs:
           flutter-version: "3.44.7"
           cache: true
       - run: flutter pub get && flutter gen-l10n
-      - name: Enable emulator hardware acceleration
+      - name: Configure the emulator acceleration mode
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-            sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          test -r /dev/kvm && test -w /dev/kvm
+          if [ -e /dev/kvm ]; then
+            sudo chmod a+rw /dev/kvm
+            echo 'EMULATOR_ACCEL=on' >> "$GITHUB_ENV"
+          else
+            echo 'EMULATOR_ACCEL=off' >> "$GITHUB_ENV"
+            echo 'ANDROID_I_WANT_MY_TCG=yes' >> "$GITHUB_ENV"
+          fi
       - run: flutter build apk --debug --target-platform android-x64
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           arch: x86_64
           target: google_apis
+          emulator-boot-timeout: 1200
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -accel ${{ env.EMULATOR_ACCEL }}
           disable-animations: true
           script: cd android && ./gradlew :app:connectedDebugAndroidTest -Ptarget-platform=android-x64 -Pandroid.testInstrumentationRunnerArguments.class=com.spyou.watch_app.download.DownloadProgressStyleTest

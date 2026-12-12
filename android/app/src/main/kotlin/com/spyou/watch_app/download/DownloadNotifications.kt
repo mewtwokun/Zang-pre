@@ -45,6 +45,7 @@ internal class DownloadNotifications(private val context: Context) {
     private var dismissed = false
     private var lastNotificationId: Int? = null
     private var openRequested = false
+    var torrentControl: ((String, String) -> Unit)? = null
 
     var enabled: Boolean
         get() = preferences.getBoolean("promote", false)
@@ -148,11 +149,15 @@ internal class DownloadNotifications(private val context: Context) {
             return
         }
         when (command) {
-            "pin" -> if (enabled && transfer.state == "downloading") monitored = id
+            "pin" -> if (enabled && transfer.state == "downloading") {
+                monitored = id
+                dismissed = false
+            }
             "unpin" -> monitored = null
             "pause", "resume", "cancel", "retry" -> {
-                if (transfer.engine != "hls" || command !in controls(transfer.state)) return
-                HlsDownloadService.control(context, command, transfer.id)
+                if (command !in availableControls(transfer)) return
+                if (transfer.engine == "hls") HlsDownloadService.control(context, command, transfer.id)
+                if (transfer.engine == "torrent") torrentControl?.invoke(command, transfer.id)
             }
             else -> return
         }
@@ -213,8 +218,8 @@ internal class DownloadNotifications(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
         val actions = mutableListOf<Pair<String, PendingIntent>>()
-        if (selected?.engine == "hls") {
-            for (command in controls(state)) {
+        if (selected != null) {
+            for (command in availableControls(selected)) {
                 actions += command.replaceFirstChar { it.uppercase() } to actionIntent(command, selected.id)
             }
         }
@@ -270,6 +275,13 @@ internal class DownloadNotifications(private val context: Context) {
             .setProgress(100, percent ?: 0, percent == null)
             .apply { for ((label, action) in actions) addAction(0, label, action) }
             .build()
+    }
+
+    private fun availableControls(transfer: Transfer): List<String> = when (transfer.engine) {
+        "hls" -> controls(transfer.state)
+        "torrent" -> if (torrentControl != null && transfer.state in setOf("downloading", "paused"))
+            controls(transfer.state) else emptyList()
+        else -> emptyList()
     }
 
     private fun details(transfer: Transfer, percent: Int?): String {

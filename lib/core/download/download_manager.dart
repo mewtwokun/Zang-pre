@@ -430,6 +430,8 @@ class DownloadManager extends ChangeNotifier {
           );
         case 'paused':
           _put(rec.copyWith(status: DownloadStatus.paused));
+        case 'canceled':
+          _put(rec.copyWith(status: DownloadStatus.canceled, progress: 0));
         default: // queued | downloading | copying — keep it "downloading"
           _put(
             rec.copyWith(
